@@ -1,0 +1,98 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+# Python packaging output only — the repository's own build/scripts/ directory
+# is source and must be tracked.
+/backend/build/
+/backend/dist/
+*.spec
+
+# --- Node ---
+node_modules/
+.vite/
+*.local
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# --- Rust / Tauri ---
+target/
+apps/desktop/src-tauri/gen/
+apps/desktop/src-tauri/binaries/*
+!apps/desktop/src-tauri/binaries/.gitkeep
+apps/desktop/src-tauri/icons/android/
+apps/desktop/src-tauri/icons/ios/
+
+# --- FFmpeg ---
+# The extracted source tree is large. Keep the archive and its checksum in
+# version control instead, or fetch it with build/scripts/build-ffmpeg.sh.
+tools/ffmpeg/source/ffmpeg-*/
+tools/ffmpeg/source/*.tar.xz
+tools/ffmpeg/source/*.tar.gz
+tools/ffmpeg/source/*.zip
+
+# Bundled binaries are release artefacts, not source. They are published as
+# release assets rather than committed to Git (architecture §10.3, §20.1).
+tools/ffmpeg/binaries/*/ffmpeg
+tools/ffmpeg/binaries/*/ffprobe
+tools/ffmpeg/binaries/*/ffmpeg.exe
+tools/ffmpeg/binaries/*/ffprobe.exe
+tools/ffmpeg/binaries/*/bin/
+
+# --- Build output ---
+/apps/desktop/frontend/dist/
+*.tsbuildinfo
+
+# --- Local data ---
+*.db
+*.db-wal
+*.db-shm
+data/
+logs/
+tmp/
+backups/
+
+# --- Media and downloads ---
+*.mp4
+*.mkv
+*.webm
+*.mov
+*.avi
+*.mpg
+*.flv
+*.mp3
+*.m4a
+*.aac
+*.wav
+*.flac
+*.opus
+*.ogg
+*.wma
+*.srt
+*.vtt
+*.ass
+*.ssa
+
+# --- Editors and OS ---
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- Secrets ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key

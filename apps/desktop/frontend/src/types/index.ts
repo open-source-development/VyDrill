@@ -1,0 +1,341 @@
+/**
+ * Shared types for the VyDrill IPC contract.
+ *
+ * These mirror the payloads defined in `docs/ARCHITECTURE.md` and the
+ * engine's `ipc/protocol.py`. The Rust host relays these messages between the
+ * frontend and the Python sidecar unchanged.
+ */
+
+export const PROTOCOL_VERSION = 1;
+
+/** Every job state the engine can report. */
+export type JobState =
+  | "DISCOVERING"
+  | "READY"
+  | "QUEUED"
+  | "DOWNLOADING"
+  | "PAUSED"
+  | "PROCESSING"
+  | "VERIFYING"
+  | "COMPLETED"
+  | "FAILED"
+  | "CANCELLED";
+
+export type JobPriority = "LOW" | "NORMAL" | "HIGH" | "URGENT";
+
+export type MediaKind = "VIDEO" | "AUDIO" | "VIDEO_ONLY" | "AUDIO_ONLY" | "IMAGE";
+
+export type ProcessingMode = "DIRECT" | "MERGE" | "REMUX" | "TRANSCODE" | "AUDIO_EXTRACT";
+
+export type ThemeMode = "light" | "dark" | "system";
+
+export interface ProtocolError {
+  code: string;
+  message: string;
+  retryable: boolean;
+  details?: Record<string, unknown>;
+  correlation_id?: string;
+}
+
+export interface MediaFormat {
+  format_id: string;
+  kind: MediaKind;
+  container: string | null;
+  ext: string | null;
+  url: string;
+  width: number | null;
+  height: number | null;
+  fps: number | null;
+  vcodec: string | null;
+  acodec: string | null;
+  abr: number | null;
+  vbr: number | null;
+  tbr: number | null;
+  asr: number | null;
+  language: string | null;
+  filesize: number | null;
+  filesize_approx: number | null;
+  protocol: string | null;
+  format_note: string | null;
+  has_drm: boolean;
+  quality_label: string;
+  resolution: string | null;
+  extra: Record<string, unknown>;
+}
+
+export interface MediaInfo {
+  source_key: string;
+  url: string;
+  title: string;
+  adapter_key: string;
+  creator: string | null;
+  description: string | null;
+  duration: number | null;
+  thumbnail: string | null;
+  upload_date: string | null;
+  is_playlist: boolean;
+  playlist_count: number | null;
+  webpage_url: string | null;
+  extractor: string | null;
+  formats: MediaFormat[];
+  subtitles: Record<string, Array<Record<string, string>>>;
+}
+
+export interface PlaylistEntry {
+  source_key: string;
+  ordinal: number;
+  title: string;
+  url: string;
+  duration: number | null;
+  thumbnail: string | null;
+  creator: string | null;
+  available: boolean;
+  metadata: Record<string, unknown>;
+}
+
+export interface PlaylistInfo {
+  source_key: string;
+  title: string;
+  url: string;
+  adapter_key: string;
+  creator: string | null;
+  thumbnail: string | null;
+  description: string | null;
+  entries: PlaylistEntry[];
+}
+
+export interface JobConfig {
+  url: string;
+  output_dir: string;
+  filename_template: string;
+  container: string | null;
+  video_format_id: string | null;
+  audio_format_id: string | null;
+  processing_mode: ProcessingMode;
+  audio_format: string | null;
+  audio_bitrate: string | null;
+  video_codec: string | null;
+  video_height: number | null;
+  fps: number | null;
+  embed_thumbnail: boolean;
+  embed_metadata: boolean;
+  embed_subtitles: boolean;
+  subtitle_langs: string[];
+  write_subs: boolean;
+  playlist: boolean;
+  playlist_items: string[];
+  overwrite: "ask" | "auto-number" | "skip" | "overwrite";
+  limit_rate: string | null;
+  proxy: string | null;
+  cookies_from_browser: string | null;
+  extra: Record<string, unknown>;
+}
+
+export interface Job {
+  id: string;
+  state: JobState;
+  priority: JobPriority;
+  config: JobConfig | null;
+  item_id: string | null;
+  parent_job_id: string | null;
+  source_key: string | null;
+  title: string | null;
+  attempt_no: number;
+  percent: number;
+  speed: number | null;
+  eta: number | null;
+  error_code: string | null;
+  error_message: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface OutputFile {
+  id: string;
+  job_id: string;
+  path: string;
+  container: string | null;
+  video_codec: string | null;
+  audio_codec: string | null;
+  size_bytes: number;
+  sha256: string | null;
+  verified_at: number | null;
+  partial: boolean;
+}
+
+export interface LibraryItem {
+  id: string;
+  title: string;
+  path: string;
+  size_bytes: number;
+  container: string | null;
+  video_codec: string | null;
+  audio_codec: string | null;
+  verified_at: number | null;
+  missing: boolean;
+  tags: string[];
+  last_seen_at: number;
+}
+
+export interface AudioFormatSpec {
+  encoders: string[];
+  encoder?: string;
+  muxer: string;
+  label: string;
+  bitrates: string[];
+  default_bitrate: string | null;
+  max_bitrate: string | null;
+  lossless: boolean;
+  note: string;
+}
+
+export interface AdapterCapabilities {
+  key: string;
+  display_name: string;
+  hosts: string[];
+  policy_url: string | null;
+  supports_playlists: boolean;
+  supports_pause: boolean;
+  supports_resume: boolean;
+  supports_subtitles: boolean;
+  supports_thumbnails: boolean;
+  supports_metadata_edit: boolean;
+  max_concurrent: number;
+}
+
+export interface Profile {
+  key: string;
+  name: string;
+  description: string;
+  builtin: boolean;
+  max_height: number | null;
+  audio_only: boolean;
+  container: string | null;
+  audio_format: string | null;
+  audio_bitrate: string | null;
+  prefer_stream_copy: boolean;
+  max_video_bitrate: number | null;
+  embed_thumbnail: boolean;
+  extra: Record<string, unknown>;
+}
+
+export interface BinaryStatus {
+  name: string;
+  found: boolean;
+  path: string | null;
+  version: string | null;
+  source: "bundled" | "path" | "user" | "missing";
+  error: string | null;
+}
+
+export interface AppStatus {
+  app_name: string;
+  tagline: string;
+  version: string;
+  protocol_version: number;
+  platform: {
+    os: string;
+    arch: string;
+    python: string;
+    system: string;
+    release: string;
+    frozen: boolean;
+  };
+  paths: {
+    data_root: string;
+    config_root: string;
+    database: string;
+    downloads: string;
+    logs: string;
+    temp: string;
+    portable: boolean;
+  };
+  binaries: {
+    healthy: boolean;
+    target: string;
+    binaries: BinaryStatus[];
+  };
+  capabilities: {
+    available: boolean;
+    version: string | null;
+    configuration: string | null;
+    error: string | null;
+    encoders: string[];
+    muxers: string[];
+    filters: string[];
+    counts: Record<string, number>;
+  };
+  queue: {
+    counts: Record<JobState, number>;
+    pending: number;
+  };
+  database: {
+    schema_version: number;
+    path: string;
+    healthy: boolean;
+  };
+  sources: Array<{ adapter_key: string; display_name: string; policy_url: string | null }>;
+  uptime_seconds: number;
+}
+
+export interface Settings {
+  theme: ThemeMode;
+  output_dir: string;
+  download_concurrency: number;
+  transcode_concurrency: number;
+  filename_template: string;
+  collision_policy: "ask" | "auto-number" | "skip" | "overwrite";
+  notifications: boolean;
+  confirm_before_delete: boolean;
+  bandwidth_limit: string | null;
+  user_ffmpeg_path: string | null;
+  user_ffprobe_path: string | null;
+  proxy: string | null;
+  cookies_from_browser: string | null;
+  embed_metadata: boolean;
+  embed_thumbnail: boolean;
+  write_subtitles: boolean;
+  subtitle_languages: string[];
+  telemetry: boolean;
+}
+
+export interface ValidationResult {
+  valid: boolean;
+  reason: string | null;
+  adapter_key: string | null;
+  adapter_name: string | null;
+  policy_url?: string | null;
+}
+
+export interface MediaProbeResult {
+  path: string;
+  duration: number | null;
+  size_bytes: number | null;
+  bit_rate: number | null;
+  format_name: string | null;
+  width: number | null;
+  height: number | null;
+  video_streams: Array<Record<string, unknown>>;
+  audio_streams: Array<Record<string, unknown>>;
+  subtitle_streams: Array<Record<string, unknown>>;
+  tags: Record<string, string>;
+}
+
+export interface JobEvent {
+  type: string;
+  payload: {
+    job_id: string;
+    percent?: number;
+    speed?: number | null;
+    eta?: number | null;
+    phase?: string;
+    state?: JobState;
+    error_code?: string | null;
+    error_message?: string | null;
+    path?: string;
+    size_bytes?: number;
+    completed?: number;
+    failed?: number;
+    total?: number;
+  };
+}

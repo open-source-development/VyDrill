@@ -1,0 +1,166 @@
+@import "tailwindcss";
+
+/*
+ * VyDrill design tokens (architecture §7.1).
+ *
+ * Every colour is a semantic token so components never hard-code a hex value.
+ * The light palette is the default; `.dark` on <html> switches to dark.
+ * Colour is never the only status indicator — each state also carries a
+ * label and an icon.
+ */
+
+:root {
+  --background: #f5f6fc;
+  --surface: #ffffff;
+  --surface-raised: #ffffff;
+  --surface-sunken: #eceef8;
+  --primary: #6355d9;
+  --primary-hover: #5144c4;
+  --primary-foreground: #ffffff;
+  --primary-soft: #eceafc;
+  --secondary: #087e8b;
+  --secondary-hover: #066c77;
+  --secondary-foreground: #ffffff;
+  --secondary-soft: #e0f4f6;
+  --text: #202238;
+  --muted: #686b80;
+  --border: #e1e3ef;
+  --border-strong: #c8cbe0;
+  --success: #16834a;
+  --success-soft: #e3f5ea;
+  --warning: #a96500;
+  --warning-soft: #fdf0dc;
+  --error: #c43b4b;
+  --error-soft: #fbe6e8;
+  --info: #2c6bbd;
+  --info-soft: #e4eefa;
+  --shadow: 0 1px 2px rgb(32 34 56 / 0.06), 0 4px 12px rgb(32 34 56 / 0.06);
+  --shadow-lg: 0 8px 32px rgb(32 34 56 / 0.12);
+}
+
+.dark {
+  --background: #171827;
+  --surface: #202235;
+  --surface-raised: #272a40;
+  --surface-sunken: #14151f;
+  --primary: #8175ff;
+  --primary-hover: #948aff;
+  --primary-foreground: #12131d;
+  --primary-soft: #2a2748;
+  --secondary: #35c9d0;
+  --secondary-hover: #55d6dc;
+  --secondary-foreground: #101820;
+  --secondary-soft: #17383c;
+  --text: #f5f5fa;
+  --muted: #a8a9bc;
+  --border: #34364b;
+  --border-strong: #474a63;
+  --success: #48c78e;
+  --success-soft: #17372a;
+  --warning: #f2b84b;
+  --warning-soft: #3a2e14;
+  --error: #ff6b78;
+  --error-soft: #3d1c22;
+  --info: #6ba8ec;
+  --info-soft: #17293d;
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 4px 12px rgb(0 0 0 / 0.25);
+  --shadow-lg: 0 8px 32px rgb(0 0 0 / 0.45);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-surface: var(--surface);
+  --color-surface-raised: var(--surface-raised);
+  --color-surface-sunken: var(--surface-sunken);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary-soft: var(--primary-soft);
+  --color-secondary: var(--secondary);
+  --color-secondary-hover: var(--secondary-hover);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary-soft: var(--secondary-soft);
+  --color-text: var(--text);
+  --color-muted: var(--muted);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-error: var(--error);
+  --color-error-soft: var(--error-soft);
+  --color-info: var(--info);
+  --color-info-soft: var(--info-soft);
+
+  --font-sans:
+    "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue",
+    Arial, sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+}
+
+* {
+  border-color: var(--border);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background-color: var(--background);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overflow: hidden;
+}
+
+/* Visible focus for keyboard users (NFR-07). */
+:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+::selection {
+  background: var(--primary-soft);
+  color: var(--text);
+}
+
+/* Scrollbars */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 6px;
+  border: 2px solid var(--background);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--muted);
+}
+
+@utility scrollbar-thin {
+  scrollbar-width: thin;
+}
+
+/* Respect the user's reduced-motion preference. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

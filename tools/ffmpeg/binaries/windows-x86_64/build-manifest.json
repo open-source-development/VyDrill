@@ -1,0 +1,83 @@
+{
+  "$comment": "Intended build configuration for this target. build/scripts/build-ffmpeg.sh overwrites this file with the real flags, library inventory, checksums and build date when the binary is actually produced on this platform.",
+  "name": "ffmpeg",
+  "version": "9.0.2",
+  "target": "windows-x86_64",
+  "source": {
+    "kind": "source",
+    "version": "9.0.2",
+    "directory": "ffmpeg-9.0.2",
+    "url": "https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz",
+    "sha256": "8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e"
+  },
+  "configure_flags": [
+    "--disable-debug",
+    "--disable-doc",
+    "--disable-ffplay",
+    "--enable-ffprobe",
+    "--disable-shared",
+    "--enable-static",
+    "--enable-pic",
+    "--disable-x86asm",
+    "--pkg-config-flags=--static",
+    "--enable-version3",
+    "--enable-libmp3lame",
+    "--enable-libopus",
+    "--enable-libvorbis",
+    "--enable-libvpx",
+    "--enable-libwebp",
+    "--enable-libzimg",
+    "--enable-libxml2",
+    "--enable-libbluray",
+    "--enable-libdav1d",
+    "--enable-libaom",
+    "--enable-libsvtav1",
+    "--enable-libtheora",
+    "--enable-libopenjpeg",
+    "--enable-libjxl",
+    "--enable-libplacebo",
+    "--enable-libvpl",
+    "--enable-libfreetype",
+    "--enable-libfontconfig",
+    "--enable-libass"
+  ],
+  "licence": "LGPL-3.0-or-later",
+  "licence_notes": "LGPL build: no GPL and no nonfree components are enabled. --enable-version3 is required by libzimg (LGPL-3.0), so the resulting binary is LGPL-3.0-or-later rather than LGPL-2.1-or-later. H.264/H.265 encoding is NOT included: libx264 and libx265 are GPL and FFmpeg's configure refuses to enable them without --enable-gpl. Downloading, merging (stream copy), remuxing and audio extraction are unaffected. Users who need H.264/H.265 encoding can point VyDrill at their own FFmpeg via the user_ffmpeg_path setting, or a GPL build can be produced with build/scripts/build-ffmpeg.sh --gpl.",
+  "library_licences": {
+    "libmp3lame": "LGPL-2.0",
+    "libopus": "BSD-3-Clause",
+    "libvorbis": "BSD-3-Clause",
+    "libvpx": "BSD-3-Clause",
+    "libwebp": "BSD-3-Clause",
+    "libzimg": "LGPL-3.0",
+    "libxml2": "MIT",
+    "libbluray": "LGPL-2.1",
+    "libdav1d": "BSD-2-Clause",
+    "libaom": "BSD-2-Clause",
+    "libsvtav1": "BSD-3-Clause",
+    "libtheora": "BSD-3-Clause",
+    "libopenjpeg": "BSD-2-Clause",
+    "libjxl": "BSD-3-Clause",
+    "libplacebo": "LGPL-2.1",
+    "vpl": "Apache-2.0",
+    "freetype2": "FTL-or-GPL-2.0",
+    "fontconfig": "MIT",
+    "libass": "ISC"
+  },
+  "skipped_libraries": [],
+  "binaries": {
+    "ffmpeg": {
+      "file": "ffmpeg.exe",
+      "sha256": null
+    },
+    "ffprobe": {
+      "file": "ffprobe.exe",
+      "sha256": null
+    }
+  },
+  "built_at": null,
+  "builder": null,
+  "verified": false,
+  "version_line": null,
+  "status": "not-built"
+}
