@@ -111,7 +111,7 @@ export function HistoryScreen() {
                   "Clear completed, failed and cancelled jobs from the history?\n\nOutput files on disk are not affected.",
                 )
               ) {
-                void api.listJobs({ states: HISTORY_STATES }).then(() => refresh());
+                void api.clearHistory().then(() => refresh());
               }
             }}
             icon={<Trash2 className="size-3.5" aria-hidden />}

@@ -27,10 +27,22 @@ class OutputVerifier:
         *,
         expect_video: bool = True,
         expect_audio: bool = True,
+        expect_media: bool = True,
         expected_duration: float | None = None,
         duration_tolerance: float = 2.0,
     ) -> MediaProbe:
         """Verify an output file and return its probe.
+
+        Args:
+            path: The file to verify.
+            expect_video: Whether a video stream is required.
+            expect_audio: Whether an audio stream is required.
+            expect_media: Whether *at least one* media stream (video or
+                audio) is required. This is the guarantee that survives an
+                unknown selection: a raw yt-dlp selector may resolve to an
+                audio-only file, a video-only file or a merged file, but it
+                must never resolve to something without a single media
+                stream.
 
         Raises:
             OutputVerificationError: If any check fails.
@@ -48,6 +60,8 @@ class OutputVerifier:
 
         result = self.probe.probe(target)
 
+        if expect_media and not result.video_streams and not result.audio_streams:
+            raise OutputVerificationError(f"Output has no media stream: {target.name}")
         if expect_video and not result.video_streams:
             raise OutputVerificationError(f"Output has no video stream: {target.name}")
         if expect_audio and not result.audio_streams:

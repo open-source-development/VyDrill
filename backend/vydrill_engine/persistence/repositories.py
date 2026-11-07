@@ -158,21 +158,40 @@ class JobRepository:
         self.db.commit()
 
     def clear_history(self, keep_active: bool = True) -> int:
-        """Delete terminal jobs. Returns the number removed."""
-        if keep_active:
-            sql = """
-                DELETE FROM download_job
-                WHERE state IN ('COMPLETED','FAILED','CANCELLED')
-                  AND id NOT IN (
-                      SELECT DISTINCT parent_job_id FROM download_job
-                      WHERE parent_job_id IS NOT NULL
-                  )
+        """Delete terminal jobs. Returns the number removed.
+
+        Children are removed before parents, and a parent is only removed once
+        it has no children left — deleting a parent cascades to its children,
+        which must never remove a job that is still running.
+        """
+        if not keep_active:
+            cursor = self.db.execute("DELETE FROM download_job")
+            self.db.commit()
+            return cursor.rowcount or 0
+
+        removed = 0
+        cursor = self.db.execute(
             """
-        else:
-            sql = "DELETE FROM download_job"
-        cursor = self.db.execute(sql)
+            DELETE FROM download_job
+            WHERE state IN ('COMPLETED','FAILED','CANCELLED')
+              AND parent_job_id IS NOT NULL
+            """
+        )
+        removed += cursor.rowcount or 0
+        cursor = self.db.execute(
+            """
+            DELETE FROM download_job
+            WHERE state IN ('COMPLETED','FAILED','CANCELLED')
+              AND parent_job_id IS NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM download_job AS child
+                  WHERE child.parent_job_id = download_job.id
+              )
+            """
+        )
+        removed += cursor.rowcount or 0
         self.db.commit()
-        return cursor.rowcount or 0
+        return removed
 
     # -- attempts -----------------------------------------------------------
 

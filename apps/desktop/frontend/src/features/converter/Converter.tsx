@@ -20,7 +20,7 @@ import {
   Select,
   Skeleton,
 } from "@/components/ui";
-import { api, isDesktop } from "@/services/ipc";
+import { api } from "@/services/ipc";
 import { formatBitrate, formatBytes, formatDuration } from "@/lib/format";
 import type { AudioFormatSpec, JobConfig, MediaProbeResult, Settings } from "@/types";
 
@@ -66,22 +66,9 @@ export function Converter() {
   }, []);
 
   const pickFile = useCallback(async () => {
-    if (!isDesktop()) {
-      setError("File picking is available in the desktop app. Enter a path manually here.");
-      return;
-    }
     try {
-      const { open } = await import("@tauri-apps/plugin-dialog");
-      const selection = await open({
-        multiple: false,
-        filters: [
-          {
-            name: "Media",
-            extensions: ["mp4", "mkv", "webm", "mov", "avi", "mpg", "flv", "mp3", "m4a", "wav", "flac", "opus", "ogg"],
-          },
-        ],
-      });
-      if (typeof selection === "string") await inspect(selection);
+      const result = await api.selectFile("Choose a media file", "media");
+      if (result.path) await inspect(result.path);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -103,9 +90,15 @@ export function Converter() {
           operation === "audio" ? "AUDIO_EXTRACT" : operation === "remux" ? "REMUX" : "TRANSCODE",
         audio_format: operation === "audio" ? audioFormat : null,
         audio_bitrate: operation === "audio" ? audioBitrate : null,
+        audio_codec: null,
+        audio_stream_index: 0,
         video_codec: operation === "transcode" ? videoCodec : null,
         video_height: operation === "transcode" && height ? Number(height) : null,
         fps: null,
+        video_bitrate: null,
+        crf: null,
+        preset: null,
+        custom_format: null,
         embed_thumbnail: false,
         embed_metadata: settings?.embed_metadata ?? true,
         embed_subtitles: false,

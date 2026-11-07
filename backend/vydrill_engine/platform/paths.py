@@ -14,6 +14,12 @@ from pathlib import Path
 
 APP_DIR_NAME = "VyDrill"
 
+#: Environment variable that overrides the data root on every platform.
+DATA_ROOT_ENV = "VYDRILL_DATA_ROOT"
+
+#: Environment variable that overrides the configuration root on every platform.
+CONFIG_ROOT_ENV = "VYDRILL_CONFIG_ROOT"
+
 
 def detect_platform() -> str:
     """Return a coarse platform key: ``windows``, ``macos`` or ``linux``."""
@@ -49,6 +55,23 @@ def portable_mode() -> bool:
     keep data beside the application.
     """
     return os.environ.get("VYDRILL_PORTABLE", "").strip().lower() in {"1", "true", "yes"}
+
+
+def _env_root(name: str) -> Path | None:
+    """Read an explicit root override from the environment.
+
+    ``VYDRILL_DATA_ROOT`` and ``VYDRILL_CONFIG_ROOT`` override the operating
+    system's standard locations on **every** platform. The XDG variables only
+    exist on Linux, so without these overrides an automated run on Windows or
+    macOS would write into the real user profile.
+    """
+    value = os.environ.get(name, "").strip()
+    if not value:
+        return None
+    try:
+        return Path(value).expanduser().resolve()
+    except OSError:  # pragma: no cover - defensive
+        return None
 
 
 def _default_data_root() -> Path:
@@ -157,16 +180,39 @@ def resolve_paths(
     config_root: str | os.PathLike[str] | None = None,
     portable: bool | None = None,
 ) -> AppPaths:
-    """Resolve application paths, honouring portable mode and overrides."""
+    """Resolve application paths, honouring portable mode and overrides.
+
+    The precedence is:
+
+    1. the explicit argument,
+    2. the ``VYDRILL_DATA_ROOT`` / ``VYDRILL_CONFIG_ROOT`` environment
+       variables,
+    3. portable mode (the application directory),
+    4. the operating system's standard location.
+    """
     is_portable = portable_mode() if portable is None else portable
     app_dir = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path.cwd()
 
-    if is_portable:
-        resolved_data = Path(data_root).resolve() if data_root else app_dir
-        resolved_config = Path(config_root).resolve() if config_root else app_dir
+    env_data = _env_root(DATA_ROOT_ENV)
+    env_config = _env_root(CONFIG_ROOT_ENV)
+
+    if data_root:
+        resolved_data = Path(data_root).resolve()
+    elif env_data is not None:
+        resolved_data = env_data
+    elif is_portable:
+        resolved_data = app_dir
     else:
-        resolved_data = Path(data_root).resolve() if data_root else _default_data_root()
-        resolved_config = Path(config_root).resolve() if config_root else _default_config_root()
+        resolved_data = _default_data_root()
+
+    if config_root:
+        resolved_config = Path(config_root).resolve()
+    elif env_config is not None:
+        resolved_config = env_config
+    elif is_portable:
+        resolved_config = app_dir
+    else:
+        resolved_config = _default_config_root()
 
     return AppPaths(
         data_root=resolved_data,

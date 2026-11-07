@@ -15,6 +15,7 @@ import {
   Check,
   Download,
   Film,
+  FolderOpen,
   Info,
   Music,
 } from "lucide-react";
@@ -35,18 +36,24 @@ import {
   cn,
 } from "@/components/ui";
 import { DurationChip, UrlInput } from "@/components/JobBits";
-import { api, isDesktop } from "@/services/ipc";
+import { api } from "@/services/ipc";
 import { formatBytes, formatBitrate, truncate } from "@/lib/format";
 import type {
+  AudioCodecSpec,
   AudioFormatSpec,
   JobConfig,
   MediaFormat,
   MediaInfo,
   Profile,
   Settings,
+  VideoCodecSpec,
+  VideoContainerSpec,
 } from "@/types";
 
 type Stage = "idle" | "inspecting" | "ready" | "error";
+
+/** How the retrieved streams are turned into the final file. */
+type Mode = "DIRECT" | "MERGE" | "REMUX" | "TRANSCODE" | "AUDIO_EXTRACT";
 
 export function Downloader() {
   const [url, setUrl] = useState("");
@@ -56,7 +63,9 @@ export function Downloader() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [outputAudioFormats, setOutputAudioFormats] = useState<Record<string, AudioFormatSpec>>({});
-  const [videoContainers, setVideoContainers] = useState<string[]>([]);
+  const [videoContainers, setVideoContainers] = useState<VideoContainerSpec[]>([]);
+  const [videoCodecs, setVideoCodecs] = useState<VideoCodecSpec[]>([]);
+  const [audioCodecs, setAudioCodecs] = useState<AudioCodecSpec[]>([]);
   const [enqueueing, setEnqueueing] = useState(false);
   const [enqueued, setEnqueued] = useState<string | null>(null);
 
@@ -72,6 +81,17 @@ export function Downloader() {
   const [embedThumbnail, setEmbedThumbnail] = useState(false);
   const [writeSubs, setWriteSubs] = useState(false);
 
+  // Output processing state.
+  const [mode, setMode] = useState<Mode>("DIRECT");
+  const [videoCodec, setVideoCodec] = useState<string>("copy");
+  const [audioCodec, setAudioCodec] = useState<string>("copy");
+  const [videoHeight, setVideoHeight] = useState<string>("");
+  const [fps, setFps] = useState<string>("");
+  const [crf, setCrf] = useState<string>("");
+  const [videoBitrate, setVideoBitrate] = useState<string>("");
+  const [customFormat, setCustomFormat] = useState<string>("");
+  const [showAdvanced, setShowAdvanced] = useState(false);
+
   // Load settings, profiles and capabilities on mount.
   useEffect(() => {
     void (async () => {
@@ -85,6 +105,8 @@ export function Downloader() {
         setProfiles(profilesResult.profiles);
         setOutputAudioFormats(capsResult.audio_formats);
         setVideoContainers(capsResult.video_containers);
+        setVideoCodecs(capsResult.video_codecs ?? []);
+        setAudioCodecs(capsResult.audio_codecs ?? []);
         setOutputDir(settingsResult.settings.output_dir);
         setFilenameTemplate(settingsResult.settings.filename_template);
       } catch (err) {
@@ -123,16 +145,33 @@ export function Downloader() {
 
       setVideoFormatId(bestVideo?.format_id ?? "");
       setAudioFormatId(bestAudio?.format_id ?? "");
-      setContainer("mp4");
+      setContainer(videoContainers[0]?.key ?? "mp4");
       setOutputFormat("");
       setAudioBitrate("");
       setProfileKey("");
+      setMode("DIRECT");
+      setVideoCodec("copy");
+      setAudioCodec("copy");
+      setVideoHeight("");
+      setFps("");
+      setCrf("");
+      setVideoBitrate("");
+      setCustomFormat("");
       setStage("ready");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setStage("error");
     }
-  }, [url]);
+  }, [url, videoContainers]);
+
+  const pickFolder = useCallback(async () => {
+    try {
+      const result = await api.selectDirectory("Choose the download folder");
+      if (result.path) setOutputDir(result.path);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
 
   const applyProfile = useCallback(
     (key: string) => {
@@ -164,12 +203,41 @@ export function Downloader() {
     [info, profiles],
   );
 
+  const videoFormats = useMemo(
+    () =>
+      (info?.formats ?? [])
+        .filter((f) => f.kind === "VIDEO" || f.kind === "VIDEO_ONLY")
+        .sort((a, b) => (b.height ?? 0) - (a.height ?? 0)),
+    [info],
+  );
+
+  const sourceAudioFormats = useMemo(
+    () =>
+      (info?.formats ?? [])
+        .filter((f) => f.kind === "AUDIO" || f.kind === "AUDIO_ONLY")
+        .sort((a, b) => (b.abr ?? 0) - (a.abr ?? 0)),
+    [info],
+  );
+
+  const selectedVideo = videoFormats.find((f) => f.format_id === videoFormatId);
+  const selectedAudio = sourceAudioFormats.find((f) => f.format_id === audioFormatId);
+  const willMerge = Boolean(videoFormatId && audioFormatId && selectedVideo?.kind === "VIDEO_ONLY");
+  const isAudioOnly = !videoFormatId && Boolean(outputFormat);
+
   const enqueue = useCallback(async () => {
     if (!info) return;
     setEnqueueing(true);
     setError(null);
 
     const audioOnly = !videoFormatId && Boolean(outputFormat);
+    const processingMode: Mode = audioOnly
+      ? "AUDIO_EXTRACT"
+      : mode === "REMUX" || mode === "TRANSCODE"
+        ? mode
+        : willMerge
+          ? "MERGE"
+          : "DIRECT";
+
     const config: JobConfig = {
       url: info.url || url.trim(),
       output_dir: outputDir,
@@ -177,16 +245,19 @@ export function Downloader() {
       container: audioOnly ? null : container || null,
       video_format_id: videoFormatId || null,
       audio_format_id: audioFormatId || null,
-      processing_mode: audioOnly
-        ? "AUDIO_EXTRACT"
-        : videoFormatId && audioFormatId
-          ? "MERGE"
-          : "DIRECT",
+      processing_mode: processingMode,
       audio_format: audioOnly ? outputFormat || null : null,
       audio_bitrate: audioOnly ? audioBitrate || null : null,
-      video_codec: null,
-      video_height: null,
-      fps: null,
+      audio_codec: audioOnly ? null : audioCodec || "copy",
+      audio_stream_index: 0,
+      video_codec: processingMode === "TRANSCODE" ? videoCodec || "copy" : null,
+      video_height: processingMode === "TRANSCODE" && videoHeight ? Number(videoHeight) : null,
+      fps: processingMode === "TRANSCODE" && fps ? Number(fps) : null,
+      video_bitrate:
+        processingMode === "TRANSCODE" && videoBitrate ? videoBitrate : null,
+      crf: processingMode === "TRANSCODE" && crf ? Number(crf) : null,
+      preset: null,
+      custom_format: customFormat.trim() || null,
       embed_thumbnail: embedThumbnail,
       embed_metadata: settings?.embed_metadata ?? true,
       embed_subtitles: false,
@@ -219,31 +290,20 @@ export function Downloader() {
     audioFormatId,
     outputFormat,
     audioBitrate,
+    audioCodec,
+    videoCodec,
+    videoHeight,
+    fps,
+    crf,
+    videoBitrate,
+    customFormat,
+    mode,
+    willMerge,
     embedThumbnail,
     writeSubs,
     settings,
   ]);
 
-  const videoFormats = useMemo(
-    () =>
-      (info?.formats ?? [])
-        .filter((f) => f.kind === "VIDEO" || f.kind === "VIDEO_ONLY")
-        .sort((a, b) => (b.height ?? 0) - (a.height ?? 0)),
-    [info],
-  );
-
-  const sourceAudioFormats = useMemo(
-    () =>
-      (info?.formats ?? [])
-        .filter((f) => f.kind === "AUDIO" || f.kind === "AUDIO_ONLY")
-        .sort((a, b) => (b.abr ?? 0) - (a.abr ?? 0)),
-    [info],
-  );
-
-  const selectedVideo = videoFormats.find((f) => f.format_id === videoFormatId);
-  const selectedAudio = sourceAudioFormats.find((f) => f.format_id === audioFormatId);
-  const willMerge = Boolean(videoFormatId && audioFormatId && selectedVideo?.kind === "VIDEO_ONLY");
-  const isAudioOnly = !videoFormatId && Boolean(outputFormat);
 
   /** A human-readable preview of the filename that will be produced. */
   const filenamePreview = (() => {
@@ -480,22 +540,45 @@ export function Downloader() {
                     ) : null}
                   </>
                 ) : (
-                  <div>
-                    <Label hint="container">Output container</Label>
-                    <Select
-                      value={container}
-                      onChange={(event) => {
-                        setContainer(event.target.value);
-                        setProfileKey("");
-                      }}
-                    >
-                      {videoContainers.map((name) => (
-                        <option key={name} value={name}>
-                          {name.toUpperCase()}
-                        </option>
-                      ))}
-                    </Select>
-                  </div>
+                  <>
+                    <div>
+                      <Label hint="how the file is produced">Processing</Label>
+                      <Select
+                        value={mode}
+                        onChange={(event) => {
+                          setMode(event.target.value as Mode);
+                          setProfileKey("");
+                        }}
+                      >
+                        <option value="DIRECT">Keep the source stream (no conversion)</option>
+                        <option value="MERGE">Merge the best video and audio streams</option>
+                        <option value="REMUX">Copy into another container (no re-encode)</option>
+                        <option value="TRANSCODE">Re-encode to a codec of your choice</option>
+                      </Select>
+                    </div>
+
+                    <div>
+                      <Label hint="container">Output container</Label>
+                      <Select
+                        value={container}
+                        onChange={(event) => {
+                          setContainer(event.target.value);
+                          setProfileKey("");
+                        }}
+                      >
+                        {videoContainers.map((spec) => (
+                          <option key={spec.key} value={spec.key}>
+                            {spec.label}
+                          </option>
+                        ))}
+                      </Select>
+                      {container ? (
+                        <p className="mt-1.5 text-[11px] text-muted">
+                          {videoContainers.find((c) => c.key === container)?.note}
+                        </p>
+                      ) : null}
+                    </div>
+                  </>
                 )}
 
                 <div>
@@ -506,11 +589,14 @@ export function Downloader() {
                     placeholder="/path/to/downloads"
                     spellCheck={false}
                   />
-                  {!isDesktop() ? (
-                    <p className="mt-1.5 text-[11px] text-muted">
-                      Folder picking is available in the desktop app.
-                    </p>
-                  ) : null}
+                  <Button
+                    variant="outline"
+                    className="mt-2"
+                    onClick={() => void pickFolder()}
+                    icon={<FolderOpen className="size-4" aria-hidden />}
+                  >
+                    Browse
+                  </Button>
                 </div>
 
                 <div className="sm:col-span-2">
@@ -527,6 +613,118 @@ export function Downloader() {
                     <span className="font-mono">{filenamePreview}</span>
                   </p>
                 </div>
+              </div>
+
+              {/* Transcode settings */}
+              {mode === "TRANSCODE" && !isAudioOnly ? (
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div>
+                    <Label hint="codec">Video codec</Label>
+                    <Select
+                      value={videoCodec}
+                      onChange={(event) => setVideoCodec(event.target.value)}
+                    >
+                      {videoCodecs.map((spec) => (
+                        <option key={spec.key} value={spec.key}>
+                          {spec.label}
+                          {spec.encoder ? ` — ${spec.encoder}` : ""}
+                        </option>
+                      ))}
+                    </Select>
+                    {videoCodecs.find((c) => c.key === videoCodec)?.note ? (
+                      <p className="mt-1.5 text-[11px] text-muted">
+                        {videoCodecs.find((c) => c.key === videoCodec)?.note}
+                      </p>
+                    ) : null}
+                  </div>
+
+                  <div>
+                    <Label hint="codec">Audio codec</Label>
+                    <Select
+                      value={audioCodec}
+                      onChange={(event) => setAudioCodec(event.target.value)}
+                    >
+                      {audioCodecs.map((spec) => (
+                        <option key={spec.key} value={spec.key}>
+                          {spec.label}
+                          {spec.encoder ? ` — ${spec.encoder}` : ""}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+
+                  <div>
+                    <Label hint="pixels">Height</Label>
+                    <Select value={videoHeight} onChange={(event) => setVideoHeight(event.target.value)}>
+                      <option value="">Keep source height</option>
+                      {[2160, 1440, 1080, 720, 480, 360, 240].map((height) => (
+                        <option key={height} value={height}>
+                          {height}p
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+
+                  <div>
+                    <Label hint="frames per second">Frame rate</Label>
+                    <Select value={fps} onChange={(event) => setFps(event.target.value)}>
+                      <option value="">Keep source frame rate</option>
+                      {["24", "25", "30", "50", "60"].map((rate) => (
+                        <option key={rate} value={rate}>
+                          {rate} fps
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+
+                  <div>
+                    <Label hint="0 = best quality">Constant quality (CRF)</Label>
+                    <Input
+                      value={crf}
+                      onChange={(event) => setCrf(event.target.value.replace(/[^0-9]/g, ""))}
+                      inputMode="numeric"
+                      placeholder="e.g. 23"
+                    />
+                  </div>
+
+                  <div>
+                    <Label hint="e.g. 8M">Video bitrate</Label>
+                    <Input
+                      value={videoBitrate}
+                      onChange={(event) => setVideoBitrate(event.target.value)}
+                      placeholder="e.g. 8M"
+                      spellCheck={false}
+                    />
+                  </div>
+                </div>
+              ) : null}
+
+              {/* Advanced: raw format selector */}
+              <div className="border-t border-border pt-4">
+                <button
+                  type="button"
+                  onClick={() => setShowAdvanced((value) => !value)}
+                  aria-expanded={showAdvanced}
+                  className="text-[11px] font-medium text-primary hover:underline"
+                >
+                  {showAdvanced ? "Hide" : "Show"} advanced format selector
+                </button>
+                {showAdvanced ? (
+                  <div className="mt-2 space-y-1.5">
+                    <Label hint="yt-dlp format selector">Custom format selector</Label>
+                    <Input
+                      value={customFormat}
+                      onChange={(event) => setCustomFormat(event.target.value)}
+                      placeholder="bestvideo[height<=1080]+bestaudio"
+                      spellCheck={false}
+                    />
+                    <p className="text-[11px] text-muted">
+                      A raw yt-dlp selector, for example{" "}
+                      <span className="font-mono">{"bv*[height<=1080]+ba"}</span>. When it is
+                      set, it overrides the stream selection above.
+                    </p>
+                  </div>
+                ) : null}
               </div>
 
               {/* Extras */}
@@ -549,7 +747,13 @@ export function Downloader() {
               <div className="flex items-start gap-2.5 rounded-lg border border-border bg-surface-sunken px-3.5 py-3">
                 <Info className="mt-0.5 size-4 shrink-0 text-muted" aria-hidden />
                 <div className="text-[11px] leading-relaxed text-muted">
-                  {isAudioOnly ? (
+                  {customFormat.trim() ? (
+                    <>
+                      The source will be fetched with the custom selector{" "}
+                      <span className="font-mono text-text">{customFormat.trim()}</span>. This
+                      overrides the stream selection above.
+                    </>
+                  ) : isAudioOnly ? (
                     <>
                       The best available audio stream will be extracted and encoded to{" "}
                       <strong className="text-text">
@@ -557,6 +761,24 @@ export function Downloader() {
                       </strong>
                       {audioBitrate ? ` at ${audioBitrate} kbps` : ""}. The video stream is
                       discarded.
+                    </>
+                  ) : mode === "TRANSCODE" ? (
+                    <>
+                      The selected streams will be re-encoded to{" "}
+                      <strong className="text-text">
+                        {(videoCodecs.find((c) => c.key === videoCodec)?.label ?? videoCodec).toUpperCase()}
+                      </strong>{" "}
+                      in a {container.toUpperCase()} container
+                      {videoHeight ? ` at ${videoHeight}p` : ""}
+                      {crf ? ` with quality CRF ${crf}` : ""}. Re-encoding takes longer and
+                      cannot restore detail the source did not contain.
+                    </>
+                  ) : mode === "REMUX" ? (
+                    <>
+                      The selected streams will be copied into a{" "}
+                      <strong className="text-text">{container.toUpperCase()}</strong> container
+                      without re-encoding. Quality is unchanged; the container has to support
+                      the source codecs.
                     </>
                   ) : willMerge ? (
                     <>
@@ -600,7 +822,10 @@ export function Downloader() {
               size="lg"
               onClick={enqueue}
               loading={enqueueing}
-              disabled={!outputDir || (isAudioOnly ? !outputFormat : !videoFormatId)}
+              disabled={
+                !outputDir ||
+                (isAudioOnly ? !outputFormat : !videoFormatId && !customFormat.trim())
+              }
               icon={<Download className="size-4" aria-hidden />}
             >
               Add to queue

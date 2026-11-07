@@ -30,6 +30,10 @@ class SidecarProcess:
 
     def __init__(self, data_root: Path) -> None:
         env = dict(os.environ)
+        # The explicit roots work on every operating system; the XDG variables
+        # are Linux-only and are kept as a belt-and-braces measure.
+        env["VYDRILL_DATA_ROOT"] = str(data_root / "data")
+        env["VYDRILL_CONFIG_ROOT"] = str(data_root / "config")
         env["XDG_DATA_HOME"] = str(data_root / "data")
         env["XDG_CONFIG_HOME"] = str(data_root / "config")
         env["PYTHONPATH"] = str(BACKEND_ROOT)
@@ -142,7 +146,13 @@ def test_sidecar_lists_sources_and_capabilities(sidecar: SidecarProcess) -> None
     assert response["ok"] is True
     payload = response["payload"]
     assert any(a["key"] == "youtube" for a in payload["adapters"])
-    assert "mp4" in payload["video_containers"]
+    # The universal adapter makes every yt-dlp supported site reachable.
+    assert any(a["key"] == "generic" for a in payload["adapters"])
+    # Video containers are descriptors, and are filtered by what the installed
+    # FFmpeg can actually mux.
+    container_keys = [c["key"] for c in payload["video_containers"]]
+    assert "mp4" in container_keys
+    assert all("muxer" in c and "label" in c for c in payload["video_containers"])
     # Audio formats are filtered by what the installed FFmpeg can actually do.
     assert isinstance(payload["audio_formats"], dict)
 

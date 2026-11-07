@@ -26,6 +26,12 @@ The engine enforces this at the adapter layer: yt-dlp's own extraction
 limits apply, and DRM-protected or access-restricted streams are surfaced as
 an explicit error rather than worked around.
 
+The universal adapter gives VyDrill coverage of every site yt-dlp supports.
+That coverage does **not** relax this boundary — the shared translator maps
+DRM, private, members-only, age-restricted, geo-blocked and copyright-blocked
+failures onto explicit, non-retryable error codes, and a source whose metadata
+reports DRM is refused before any transfer starts.
+
 ---
 
 ## 2. Threat model
@@ -75,22 +81,46 @@ A source can set its title to anything, including `../../.ssh/authorized_keys`.
 | Containment | `ensure_within` canonicalises both paths and refuses any target outside the user's chosen output folder. |
 | Collision handling | Existing files are never silently overwritten; the policy is `ask`, `auto-number`, `skip` or explicit `overwrite`. |
 | Unicode | Names are normalised to NFC so meaningful characters survive without creating path ambiguity. |
+| Conversion safety | A conversion writes to a distinct destination. The user's source file is never overwritten and never deleted unless the user explicitly asks. |
 
-Tests: `backend/tests/test_filenames.py`.
+Tests: `backend/tests/test_filenames.py`, `backend/tests/test_processing_pipeline.py`.
 
-### 2.4 IPC abuse
+### 2.4 The local bridge
+
+The desktop shell serves the interface over HTTP on the loopback interface.
+That is a real local attack surface, and it is defended on several
+independent layers.
 
 | Control | Implementation |
 | ------- | -------------- |
-| Command allowlist | The Rust host checks every command against a fixed list before forwarding it. The engine checks again. |
+| Loopback bind | The server binds to `127.0.0.1` on an OS-assigned port. It is never reachable from the network. |
+| Per-session token | A random 32-byte token is generated at startup and required on every request except the health probe. It is compared with `secrets.compare_digest`. |
+| Token hygiene | The token is handed to the interface in the opening URL, stored in `sessionStorage` and removed from the address bar. It never appears in a log. |
+| `Host` validation | A request whose `Host` header is not a loopback name is refused, which blocks DNS rebinding. |
+| `Origin` validation | A present `Origin` header must also be a loopback host, which blocks a cross-site request from a page in the user's browser. |
+| No CORS | The bridge sends no `Access-Control-*` header, so another origin cannot read any response. |
+| Content-Security-Policy | The served interface carries `default-src 'self'` with explicit allowances; scripts are `'self'`-only. |
+| Confined static serving | A static path that resolves outside the asset directory is refused. |
+| Bounded payloads | A request body over 8 MiB is refused and the connection is closed. |
+| Strict JSON | A body that is not a JSON object is refused. |
+| No dispatch of its own | The bridge performs no command routing. It forwards the name to the engine's allowlist and returns the engine's answer unchanged. |
+| `X-Content-Type-Options` | Every response carries `nosniff`. |
+
+Tests: `apps/desktop/shell/tests/test_bridge.py`.
+
+### 2.5 IPC abuse
+
+| Control | Implementation |
+| ------- | -------------- |
+| Command allowlist | The engine checks every command against a fixed list. An unknown command is refused with `COMMAND_NOT_ALLOWED` and is never executed. |
 | No generic execution | There is no `execute`, `read_file`, `write_file` or `make_request` command. |
-| Schema validation | Every payload is validated by the engine, regardless of what the frontend did. |
+| Schema validation | Every payload is validated by the engine, regardless of what the frontend did. An unknown configuration field is rejected rather than ignored. |
 | Size limits | Protocol frames are capped at 8 MiB on both sides. |
 | Protocol versioning | A version mismatch is rejected rather than misparsed. |
 | Bounded stderr | FFmpeg stderr capture is capped at 256 KiB per job. |
 | Bounded queues | The worker pool has a fixed concurrency; the UI never spawns unbounded work. |
 
-### 2.5 Secret leakage
+### 2.6 Secret leakage
 
 | Control | Implementation |
 | ------- | -------------- |
@@ -99,37 +129,41 @@ Tests: `backend/tests/test_filenames.py`.
 | No telemetry | Nothing is sent anywhere. URLs, paths and metadata stay local. |
 | URL trimming | Logs record the source and error, not the full signed media URL. |
 | Restricted permissions | Diagnostic archives are written with mode `0600`. |
+| The bridge token | The session token is never logged and never included in a diagnostic bundle. |
 
-### 2.6 Supply chain
+### 2.7 Supply chain
 
 | Control | Implementation |
 | ------- | -------------- |
 | Pinned dependencies | Lockfiles sit beside their manifests; releases use exact versions, never `latest`. |
-| Checksums | Every bundled binary has a SHA-256 in its `build-manifest.json`. |
-| Reproducible FFmpeg | Each target is built from source by `build/scripts/build-ffmpeg.sh` with recorded configure flags. |
-| SBOM | Generated per release and published alongside the installers. |
-| No silent binary replacement | VyDrill never downloads and executes a replacement binary. Updates are explicit and verified. |
-| Dependency scanning | Enabled in CI. |
+| No native build step | The application is pure Python, so the wheel's contents are auditable without a compiler toolchain. |
+| Checksums | Every asset shipped in the interface has a SHA-256 in `vydrill-ui.json`. |
+| SBOM | Generated per release and published alongside the artefacts. |
+| No silent binary replacement | `diagnostics.fetch_binaries` is the only download trigger, it is user-initiated, and it never replaces a working binary without the user asking. |
+| Dependency scanning | `pip-audit --strict` and `npm audit --audit-level=high` run in CI. |
+| No committed binaries | A CI check fails the build if an FFmpeg executable is found in the repository. |
 
-### 2.7 Malicious media files
+### 2.8 Malicious media files
 
 Media files are untrusted input.
 
 | Control | Implementation |
 | ------- | -------------- |
-| Patched FFmpeg | Bundled builds track upstream security fixes. |
+| Current FFmpeg | The resolved FFmpeg is either the user's own build or the build supplied by `static-ffmpeg`, which tracks upstream security fixes. |
 | Timeouts | Every FFmpeg invocation has a timeout and a cancellation path. |
 | Process groups | FFmpeg runs in its own process group so the whole tree can be terminated. |
 | Resource limits | Concurrency defaults are conservative (2 downloads, 1 transcode). |
 | Output verification | A job is only marked complete after the output exists, is non-empty, is probe-readable and has the expected streams and duration. |
 | Temporary outputs | Work happens in a temp directory and is only published after verification. |
 
-### 2.8 Accidental data loss
+### 2.9 Accidental data loss
 
 - Permanent deletions require confirmation.
 - Removing a library record never deletes the file on disk.
+- Clearing the history removes job records only, never media files.
 - Database migrations create a verified timestamped backup first.
 - Output files are never silently purged.
+- A conversion never overwrites or deletes its source file.
 
 ---
 
@@ -149,6 +183,9 @@ reporting. Settings state this explicitly, and `telemetry` is hard-wired to
 
 A `clear history` action removes job records only; a separate
 `clear cache` action removes the cache only. Neither touches downloaded media.
+
+The local bridge never leaves the machine: it binds to `127.0.0.1` and sends
+no data anywhere.
 
 ---
 

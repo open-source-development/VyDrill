@@ -18,7 +18,7 @@ import {
   Input,
   Skeleton,
 } from "@/components/ui";
-import { api, isDesktop } from "@/services/ipc";
+import { api } from "@/services/ipc";
 import { formatBytes, formatDateTime } from "@/lib/format";
 import type { LibraryItem } from "@/types";
 
@@ -48,13 +48,11 @@ export function LibraryScreen() {
   }, [query, search]);
 
   const reveal = async (path: string) => {
-    if (!isDesktop()) {
-      setNotice("Revealing in the file manager is available in the desktop app.");
-      return;
-    }
     try {
-      const { revealItemInDir } = await import("@tauri-apps/plugin-opener");
-      await revealItemInDir(path);
+      const result = await api.reveal(path);
+      if (!result.ok) {
+        setNotice("This system could not open the file manager.");
+      }
     } catch (err) {
       setNotice(err instanceof Error ? err.message : String(err));
     }

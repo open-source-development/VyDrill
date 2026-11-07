@@ -9,6 +9,7 @@ from __future__ import annotations
 import threading
 from typing import Any
 
+from ..domain.errors import SourceNotSupportedError
 from ..domain.models import MediaInfo, PlaylistInfo
 from ..source_adapters.registry import SourceRegistry
 from .url_policy import UrlPolicyService
@@ -71,13 +72,20 @@ class DiscoveryService:
         self.url_policy.validate_or_raise(url)
         adapter = self.registry.resolve(url)
         if not adapter.capabilities.supports_playlists:
-            raise Exception(f"{adapter.capabilities.display_name} does not support playlists.")
+            raise SourceNotSupportedError(
+                f"{adapter.capabilities.display_name} does not support playlists."
+            )
         return adapter.discover_playlist(url, cancel_event=cancel_event)
 
     def discover_auto(
         self, url: str, *, cancel_event: threading.Event | None = None
     ) -> tuple[str, Any]:
         """Discover either a playlist or a single item, whichever the URL is.
+
+        The adapter decides which one a URL is. Most sources will happily turn
+        a single video into a one-item playlist, so the decision is made from
+        the extraction result rather than by asking the playlist extractor
+        first.
 
         Returns:
             ``("playlist", PlaylistInfo)`` or ``("media", MediaInfo)``.
@@ -86,8 +94,20 @@ class DiscoveryService:
         adapter = self.registry.resolve(policy)
 
         if self.prefer_playlist and adapter.capabilities.supports_playlists:
-            playlist = adapter.discover_playlist(policy, cancel_event=cancel_event)
-            if playlist.entries:
-                return "playlist", playlist
+            discover_any = getattr(adapter, "discover_any", None)
+            if callable(discover_any):
+                result = discover_any(policy, cancel_event=cancel_event)
+                if isinstance(result, PlaylistInfo):
+                    if result.entries:
+                        return "playlist", result
+                    return "media", adapter.discover(policy, cancel_event=cancel_event)
+                return "media", result
+
+            # Adapters that cannot decide in one round trip are routed by the
+            # shape of the URL instead.
+            if adapter.is_playlist_url(policy):
+                playlist = adapter.discover_playlist(policy, cancel_event=cancel_event)
+                if playlist.entries:
+                    return "playlist", playlist
 
         return "media", adapter.discover(policy, cancel_event=cancel_event)

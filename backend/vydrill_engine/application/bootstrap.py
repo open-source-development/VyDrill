@@ -9,9 +9,10 @@ from __future__ import annotations
 import os
 import platform
 import sys
+import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -32,7 +33,9 @@ from ..persistence.repositories import (
     SourceRepository,
 )
 from ..platform.binaries import BinaryManager
+from ..platform.js_runtime import js_runtime_health
 from ..platform.paths import AppPaths, detect_arch, detect_platform, resolve_paths
+from ..source_adapters.generic import GenericAdapter
 from ..source_adapters.registry import SourceRegistry
 from ..source_adapters.youtube import YouTubeAdapter
 from .discovery import DiscoveryService
@@ -54,6 +57,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "bandwidth_limit": None,
     "user_ffmpeg_path": None,
     "user_ffprobe_path": None,
+    "user_javascript_path": None,
     "proxy": None,
     "cookies_from_browser": None,
     "embed_metadata": True,
@@ -65,6 +69,64 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 
 #: Settings keys the UI is allowed to change.
 SETTINGS_ALLOWLIST = frozenset(DEFAULT_SETTINGS.keys())
+
+#: Sink for lifecycle events: ``(job_id, event_type, payload)``.
+EventSink = Callable[[str, str, dict[str, Any]], None]
+
+
+class EventDispatcher:
+    """Late-bound fan-out point for engine events.
+
+    The host installs the event sink **after** the engine has been composed —
+    the desktop shell has to build the bridge before it can receive anything —
+    so the engine services must not capture the sink by value when they are
+    constructed. They forward to this dispatcher instead, and the dispatcher
+    resolves the installed sink at call time.
+
+    Without this indirection the sink would still be ``None`` when
+    :func:`build_application` wires the job service and the worker pool, and
+    every progress event would be silently dropped.
+    """
+
+    __slots__ = ("_lock", "_sink")
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._sink: EventSink | None = None
+
+    def set_sink(self, sink: EventSink | None) -> None:
+        """Install (or clear) the callback that receives engine events."""
+        with self._lock:
+            self._sink = sink
+
+    @property
+    def has_sink(self) -> bool:
+        """True when a sink is installed."""
+        with self._lock:
+            return self._sink is not None
+
+    def emit(self, job_id: str, event_type: str, payload: dict[str, Any]) -> None:
+        """Forward one event to the installed sink, if there is one."""
+        with self._lock:
+            sink = self._sink
+        if sink is None:
+            return
+        sink(job_id, event_type, payload)
+
+
+@dataclass(slots=True)
+class CapabilityHolder:
+    """Mutable holder for the FFmpeg capability snapshot.
+
+    Capabilities are probed once at startup and refreshed when the user
+    changes the FFmpeg path. Components that need them at job time read
+    through the holder, so they always see the current snapshot.
+    """
+
+    snapshot: CapabilitySnapshot = field(default_factory=CapabilitySnapshot)
+
+    def __call__(self) -> CapabilitySnapshot:
+        return self.snapshot
 
 
 @dataclass(slots=True)
@@ -87,8 +149,25 @@ class Application:
     verifier: OutputVerifier
     url_policy: UrlPolicyService
     worker_pool: WorkerPool
-    capabilities: CapabilitySnapshot
+    capability_holder: CapabilityHolder
     started_at: float
+    events: EventDispatcher
+    user_javascript_path: str | None = None
+
+    @property
+    def capabilities(self) -> CapabilitySnapshot:
+        """The current FFmpeg capability snapshot."""
+        return self.capability_holder.snapshot
+
+    def set_event_sink(self, sink: EventSink | None) -> None:
+        """Install the callback that receives this application's events."""
+        self.events.set_sink(sink)
+
+    def refresh_capabilities(self) -> CapabilitySnapshot:
+        """Re-probe FFmpeg capabilities and publish the new snapshot."""
+        snapshot = probe_capabilities(self.binaries)
+        self.capability_holder.snapshot = snapshot
+        return snapshot
 
     # -- lifecycle ----------------------------------------------------------
 
@@ -185,6 +264,7 @@ class Application:
                 "portable": self.paths.portable,
             },
             "binaries": self.binaries.health(),
+            "javascript": js_runtime_health(self.user_javascript_path),
             "capabilities": self.capabilities.to_dict(),
             "queue": {
                 "counts": counts,
@@ -234,10 +314,16 @@ def build_application(
 
     registry = SourceRegistry(
         [
+            GenericAdapter(
+                proxy=settings.get("proxy"),
+                cookies_from_browser=settings.get("cookies_from_browser"),
+                js_runtime_path=settings.get("user_javascript_path"),
+            ),
             YouTubeAdapter(
                 proxy=settings.get("proxy"),
                 cookies_from_browser=settings.get("cookies_from_browser"),
-            )
+                js_runtime_path=settings.get("user_javascript_path"),
+            ),
         ]
     )
 
@@ -249,6 +335,11 @@ def build_application(
             adapter.capabilities.policy_url,
         )
 
+    # A source disabled in the database must not be routed to.
+    for row in source_repo.list():
+        if not row.get("enabled", 1):
+            registry.set_enabled(str(row.get("adapter_key")), False)
+
     url_policy = UrlPolicyService()
     probe = MediaProbeService(binaries)
     processor = MediaProcessService(binaries)
@@ -257,6 +348,14 @@ def build_application(
     job_repo = JobRepository(db)
     output_repo = OutputRepository(db)
     library_repo = LibraryRepository(db)
+
+    capability_holder = CapabilityHolder()
+    events = EventDispatcher()
+
+    # Remember this dispatcher so ``set_event_sink`` can reach it even though
+    # the sink is installed after the object graph has been composed.
+    global _current_dispatcher
+    _current_dispatcher = events
 
     job_service = JobService(
         jobs=job_repo,
@@ -269,7 +368,8 @@ def build_application(
         verifier=verifier,
         url_policy=url_policy,
         playlist_concurrency=max(1, int(settings.get("download_concurrency") or 2)),
-        on_event=_event_sink,
+        capabilities=capability_holder,
+        on_event=events.emit,
     )
 
     discovery = DiscoveryService(registry, url_policy)
@@ -278,10 +378,11 @@ def build_application(
         executor=job_service,
         concurrency=max(1, int(settings.get("download_concurrency") or 2)),
         name="vydrill-download",
-        on_event=_event_sink,
+        on_event=events.emit,
     )
 
     capabilities = probe_capabilities(binaries)
+    capability_holder.snapshot = capabilities
     if not capabilities.available:
         logger.warning(
             f"FFmpeg capabilities unavailable: {capabilities.error}",
@@ -305,19 +406,31 @@ def build_application(
         verifier=verifier,
         url_policy=url_policy,
         worker_pool=worker_pool,
-        capabilities=capabilities,
+        capability_holder=capability_holder,
         started_at=time.time(),
+        events=events,
+        user_javascript_path=settings.get("user_javascript_path"),
     )
 
 
-#: Event sink installed by the IPC server. Replaced at runtime.
-_event_sink = None  # type: ignore[assignment]
+#: Dispatcher of the most recently composed application.
+#:
+#: The desktop shell installs its sink after the engine exists, so the
+#: module-level helper cannot know the dispatcher at import time. Keeping a
+#: reference to the latest one preserves the simple ``set_event_sink(...)``
+#: API used by the IPC server and by the shell.
+_current_dispatcher: EventDispatcher | None = None
 
 
-def set_event_sink(sink: Callable[[str, str, dict[str, Any]], None] | None) -> None:
-    """Install the callback used to publish job events to the host."""
-    global _event_sink
-    _event_sink = sink
+def set_event_sink(sink: EventSink | None) -> None:
+    """Install the callback used to publish job events to the host.
+
+    The sink is resolved when an event is emitted, never when the engine is
+    composed, so it may be installed (or replaced) at any time.
+    """
+    global _current_dispatcher
+    if _current_dispatcher is not None:
+        _current_dispatcher.set_sink(sink)
 
 
 def _find_bundled_binaries() -> Path | None:

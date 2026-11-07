@@ -60,6 +60,39 @@ def media_file(tmp_path: Path) -> Path:
     return target
 
 
+@pytest.fixture()
+def audio_file(tmp_path: Path) -> Path:
+    """Generate a small audio-only test file using FFmpeg."""
+    target = tmp_path / "sample.m4a"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=2",
+            "-c:a",
+            "aac",
+            str(target),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return target
+
+
+@pytest.fixture()
+def subtitle_only_file(tmp_path: Path) -> Path:
+    """A probe-readable file that carries no audio and no video stream."""
+    target = tmp_path / "sample.srt"
+    target.write_text("1\n00:00:00,000 --> 00:00:02,000\nhello\n\n", encoding="utf-8")
+    return target
+
+
 # -- capabilities -----------------------------------------------------------
 
 
@@ -268,6 +301,42 @@ def test_verifier_rejects_duration_mismatch(binaries: BinaryManager, media_file:
     verifier = OutputVerifier(MediaProbeService(binaries))
     with pytest.raises(OutputVerificationError):
         verifier.verify(media_file, expected_duration=600.0, duration_tolerance=2.0)
+
+
+def test_verifier_accepts_an_audio_only_file_when_no_video_is_expected(
+    binaries: BinaryManager, audio_file: Path
+) -> None:
+    """An audio-only download must not be rejected for missing a video track."""
+    verifier = OutputVerifier(MediaProbeService(binaries))
+    probe = verifier.verify(audio_file, expect_video=False, expect_audio=True)
+    assert not probe.video_streams
+    assert len(probe.audio_streams) == 1
+
+
+def test_verifier_rejects_an_audio_only_file_when_video_is_expected(
+    binaries: BinaryManager, audio_file: Path
+) -> None:
+    verifier = OutputVerifier(MediaProbeService(binaries))
+    with pytest.raises(OutputVerificationError, match="no video stream"):
+        verifier.verify(audio_file, expect_video=True, expect_audio=True)
+
+
+def test_verifier_accepts_any_media_stream_for_an_unknown_selection(
+    binaries: BinaryManager, audio_file: Path
+) -> None:
+    """A raw selector may resolve to audio-only, video-only or a merged file."""
+    verifier = OutputVerifier(MediaProbeService(binaries))
+    probe = verifier.verify(audio_file, expect_video=False, expect_audio=False)
+    assert len(probe.audio_streams) == 1
+
+
+def test_verifier_requires_at_least_one_media_stream(
+    binaries: BinaryManager, subtitle_only_file: Path
+) -> None:
+    """A file without any media stream is never a valid download result."""
+    verifier = OutputVerifier(MediaProbeService(binaries))
+    with pytest.raises(OutputVerificationError, match="no media stream"):
+        verifier.verify(subtitle_only_file, expect_video=False, expect_audio=False)
 
 
 def test_sha256_is_stable(tmp_path: Path) -> None:

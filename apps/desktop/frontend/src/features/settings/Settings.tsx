@@ -22,7 +22,7 @@ import {
   Skeleton,
   cn,
 } from "@/components/ui";
-import { api, isDesktop } from "@/services/ipc";
+import { api } from "@/services/ipc";
 import { useTheme } from "@/themes/ThemeProvider";
 import type { AppStatus, Settings, ThemeMode } from "@/types";
 
@@ -60,11 +60,9 @@ export function SettingsScreen() {
   }, [settings]);
 
   const pickFolder = async () => {
-    if (!isDesktop()) return;
     try {
-      const { open } = await import("@tauri-apps/plugin-dialog");
-      const selection = await open({ directory: true, multiple: false });
-      if (typeof selection === "string") await update({ output_dir: selection });
+      const result = await api.selectDirectory("Choose the download folder");
+      if (result.path) await update({ output_dir: result.path });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -156,11 +154,9 @@ export function SettingsScreen() {
                 spellCheck={false}
                 placeholder="/path/to/downloads"
               />
-              {isDesktop() ? (
-                <Button variant="outline" onClick={() => void pickFolder()} icon={<FolderOpen className="size-4" aria-hidden />}>
-                  Browse
-                </Button>
-              ) : null}
+              <Button variant="outline" onClick={() => void pickFolder()} icon={<FolderOpen className="size-4" aria-hidden />}>
+                Browse
+              </Button>
             </div>
           </div>
 
@@ -325,6 +321,51 @@ export function SettingsScreen() {
                 spellCheck={false}
               />
             </div>
+          </div>
+        </CardBody>
+      </Card>
+
+      {/* -- JavaScript runtime -- */}
+      <Card>
+        <CardHeader
+          title="JavaScript runtime"
+          description="Some sites ask a JavaScript engine to unlock their formats. VyDrill uses one that is already installed — it never installs anything on its own."
+        />
+        <CardBody className="space-y-4">
+          <div className="flex items-center gap-3 rounded-lg border border-border px-3 py-2">
+            <Badge tone={status?.javascript.available ? "success" : "warning"}>
+              {status?.javascript.available ? "Ready" : "Not found"}
+            </Badge>
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-medium">
+                {status?.javascript.name
+                  ? status.javascript.name
+                  : "No runtime detected"}
+              </p>
+              <p className="truncate font-mono text-[10px] text-muted">
+                {status?.javascript.version ??
+                  status?.javascript.error ??
+                  "Looking for Deno, Node.js, Bun or QuickJS…"}
+              </p>
+            </div>
+            {status?.javascript.path ? (
+              <Badge tone="neutral" className="shrink-0">
+                path
+              </Badge>
+            ) : null}
+          </div>
+
+          <div>
+            <Label hint="Deno, Node.js 22+, Bun or QuickJS">Custom runtime path</Label>
+            <Input
+              value={settings.user_javascript_path ?? ""}
+              onChange={(event) =>
+                setSettings({ ...settings, user_javascript_path: event.target.value || null })
+              }
+              onBlur={(event) => void update({ user_javascript_path: event.target.value || null })}
+              placeholder="Leave empty to use the first runtime found on PATH"
+              spellCheck={false}
+            />
           </div>
         </CardBody>
       </Card>

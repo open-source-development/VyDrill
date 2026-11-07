@@ -1,8 +1,13 @@
-"""Sidecar IPC server (architecture §9.2, §15).
+"""Engine command dispatch (architecture §9.2, §15).
 
-Reads newline-delimited JSON requests from stdin and writes responses and
-events to stdout. Logs go to stderr. Every command is explicitly allowlisted
-— there is no generic "execute" or "read file" command.
+This module owns the **command allowlist** and the request/response contract.
+It is transport-agnostic: :meth:`IpcServer.handle_message` takes a request
+dictionary and returns a response dictionary, so the same commands can be
+driven over the newline-delimited JSON sidecar protocol or over the desktop
+bridge's local HTTP transport.
+
+Every command is explicitly allowlisted — there is no generic "execute" or
+"read file" command.
 """
 
 from __future__ import annotations
@@ -21,133 +26,60 @@ from ..application.bootstrap import (
     SETTINGS_ALLOWLIST,
     Application,
     build_application,
-    set_event_sink,
 )
 from ..application.profiles import all_profiles, get_profile, resolve_profile
 from ..diagnostics.logging import export_diagnostic_bundle, get_logger
 from ..domain.errors import VyDrillError
 from ..domain.jobs import JobPriority, JobState
 from ..domain.models import JobConfig
-from ..media.capabilities import CapabilitySnapshot, probe_capabilities
+from ..media.capabilities import CapabilitySnapshot
+from ..media.formats import (
+    AUDIO_OUTPUT_FORMATS,
+    VIDEO_CODECS,
+    VIDEO_CONTAINERS,
+    available_audio_codecs,
+    available_audio_formats,
+    available_video_codecs,
+    available_video_containers,
+    resolve_audio_encoder,
+)
+from ..platform.dialogs import reveal_in_folder, select_directory, select_file
+from ..platform.js_runtime import js_runtime_health
 from .protocol import Channel, Event, ProtocolError, Request, Response
 
 logger = get_logger("ipc")
 
+__all__ = [
+    "AUDIO_OUTPUT_FORMATS",
+    "VIDEO_CONTAINERS",
+    "IpcServer",
+    "available_audio_formats",
+    "main",
+    "resolve_audio_encoder",
+]
+
+
+def format_catalogue(capabilities: CapabilitySnapshot) -> dict[str, Any]:
+    """Return everything the UI needs to offer a valid output choice.
+
+    Only containers and codecs the installed FFmpeg can actually produce are
+    included (architecture §6.4).
+    """
+    return {
+        "audio_formats": available_audio_formats(capabilities),
+        "video_containers": available_video_containers(capabilities),
+        "video_codecs": available_video_codecs(capabilities),
+        "all_video_codecs": list(VIDEO_CODECS),
+        "audio_codecs": available_audio_codecs(capabilities),
+    }
+
 #: Audio output formats offered by the UI.
 #:
-#: ``encoders`` lists candidate FFmpeg encoder names in preference order. The
-#: first one the installed build actually supports is used, so the UI can only
-#: ever offer a format this machine can produce.
-#:
-#: Note on bitrates: MPEG-1 Layer III (MP3) tops out at **320 kbps** — there is
-#: no valid 640 kbps MP3. 640 kbps is offered where the codec genuinely
-#: supports it (AAC), alongside lossless FLAC and WAV.
-AUDIO_OUTPUT_FORMATS: dict[str, dict[str, Any]] = {
-    "mp3": {
-        "encoders": ["libmp3lame", "libshine", "mp3"],
-        "muxer": "mp3",
-        "label": "MP3",
-        "bitrates": ["128", "160", "192", "256", "320"],
-        "default_bitrate": "320",
-        "max_bitrate": "320",
-        "lossless": False,
-        "note": "MPEG-1 Layer III supports up to 320 kbps. For higher bitrates use AAC, FLAC or WAV.",
-    },
-    "m4a": {
-        "encoders": ["aac"],
-        "muxer": "ipod",
-        "label": "M4A (AAC)",
-        "bitrates": ["128", "192", "256", "320", "640"],
-        "default_bitrate": "256",
-        "max_bitrate": "640",
-        "lossless": False,
-        "note": "AAC in an MP4 container. Supports up to 640 kbps.",
-    },
-    "aac": {
-        "encoders": ["aac"],
-        "muxer": "adts",
-        "label": "AAC",
-        "bitrates": ["128", "192", "256", "320", "640"],
-        "default_bitrate": "256",
-        "max_bitrate": "640",
-        "lossless": False,
-        "note": "Raw AAC stream. Supports up to 640 kbps.",
-    },
-    "wav": {
-        "encoders": ["pcm_s16le", "pcm_s24le"],
-        "muxer": "wav",
-        "label": "WAV (lossless)",
-        "bitrates": [],
-        "default_bitrate": None,
-        "max_bitrate": None,
-        "lossless": True,
-        "note": "Uncompressed PCM. Large files, no quality loss.",
-    },
-    "flac": {
-        "encoders": ["flac"],
-        "muxer": "flac",
-        "label": "FLAC (lossless)",
-        "bitrates": [],
-        "default_bitrate": None,
-        "max_bitrate": None,
-        "lossless": True,
-        "note": "Lossless compression. Larger than lossy formats but bit-perfect.",
-    },
-    "opus": {
-        "encoders": ["libopus"],
-        "muxer": "opus",
-        "label": "Opus",
-        "bitrates": ["64", "96", "128", "160", "192", "256"],
-        "default_bitrate": "160",
-        "max_bitrate": "256",
-        "lossless": False,
-        "note": "Best quality per bit for speech and music at low bitrates.",
-    },
-    "ogg": {
-        "encoders": ["libvorbis"],
-        "muxer": "ogg",
-        "label": "OGG Vorbis",
-        "bitrates": ["128", "192", "256", "320", "500"],
-        "default_bitrate": "192",
-        "max_bitrate": "500",
-        "lossless": False,
-        "note": "Vorbis in an OGG container.",
-    },
-    "wma": {
-        "encoders": ["wmav2"],
-        "muxer": "asf",
-        "label": "WMA",
-        "bitrates": ["128", "192", "256", "320"],
-        "default_bitrate": "192",
-        "max_bitrate": "320",
-        "lossless": False,
-        "note": "Windows Media Audio.",
-    },
-}
+#: The catalogue itself lives in :mod:`vydrill_engine.media.formats`, next to
+#: the container and codec catalogues it has to stay consistent with.
 
 #: Video containers offered by the UI.
-VIDEO_CONTAINERS = ["mp4", "mkv", "webm", "mov", "avi", "mpg", "flv"]
-
-
-def resolve_audio_encoder(capabilities: CapabilitySnapshot, format_key: str) -> str | None:
-    """Return the encoder this machine can actually use for a format."""
-    spec = AUDIO_OUTPUT_FORMATS.get(format_key)
-    if not spec:
-        return None
-    for encoder in spec["encoders"]:
-        if encoder in capabilities.encoders:
-            return encoder
-    return None
-
-
-def available_audio_formats(capabilities: CapabilitySnapshot) -> dict[str, dict[str, Any]]:
-    """Return only the audio formats the installed FFmpeg can produce."""
-    result: dict[str, dict[str, Any]] = {}
-    for key, spec in AUDIO_OUTPUT_FORMATS.items():
-        encoder = resolve_audio_encoder(capabilities, key)
-        if encoder and spec["muxer"] in capabilities.muxers:
-            result[key] = {**spec, "encoder": encoder}
-    return result
+VIDEO_CONTAINER_KEYS = [spec["key"] for spec in VIDEO_CONTAINERS]
 
 
 class IpcServer:
@@ -179,13 +111,18 @@ class IpcServer:
             "job.retry": self._handle_job_retry,
             "media.probe": self._handle_media_probe,
             "media.convert": self._handle_media_convert,
+            "dialog.select_directory": self._handle_select_directory,
+            "dialog.select_file": self._handle_select_file,
+            "platform.reveal": self._handle_reveal,
             "library.search": self._handle_library_search,
             "library.remove": self._handle_library_remove,
+            "history.clear": self._handle_history_clear,
             "settings.get": self._handle_settings_get,
             "settings.update": self._handle_settings_update,
             "profiles.list": self._handle_profiles_list,
             "diagnostics.export": self._handle_diagnostics_export,
             "diagnostics.health": self._handle_diagnostics_health,
+            "diagnostics.fetch_binaries": self._handle_fetch_binaries,
             "capabilities.get": self._handle_capabilities,
         }
 
@@ -193,7 +130,7 @@ class IpcServer:
 
     def serve_forever(self) -> None:
         """Read requests until stdin closes."""
-        set_event_sink(self._publish_event)
+        self.app.set_event_sink(self._publish_event)
         self.app.start()
         logger.info("sidecar ready", extra={"component": "ipc"})
 
@@ -215,45 +152,82 @@ class IpcServer:
         self._stop.set()
 
     def _dispatch(self, request: Request) -> None:
+        """Dispatch a request over the NDJSON sidecar channel."""
+        response = self._dispatch_request(request)
+        if response.get("ok"):
+            self.channel.send_response(
+                Response(
+                    request_id=str(response.get("request_id") or ""),
+                    ok=True,
+                    payload=response.get("payload") or {},
+                )
+            )
+        else:
+            error = response.get("error") or {}
+            self.channel.send_error(
+                str(response.get("request_id") or ""),
+                str(error.get("code") or "INTERNAL_ERROR"),
+                str(error.get("message") or "The engine reported an error."),
+            )
+
+    def handle_message(self, message: dict[str, Any]) -> dict[str, Any]:
+        """Dispatch one request message and return the response message.
+
+        This is the transport-agnostic entry point used by the desktop
+        bridge, so both transports share exactly the same allowlist, error
+        mapping and payload shapes.
+        """
+        try:
+            request = Request.from_dict(message)
+        except ProtocolError as exc:
+            return Response(
+                request_id="",
+                ok=False,
+                error={
+                    "code": "PROTOCOL_INVALID",
+                    "message": str(exc),
+                    "retryable": False,
+                },
+            ).to_dict()
+        return self._dispatch_request(request)
+
+    def _dispatch_request(self, request: Request) -> dict[str, Any]:
+        """Run the handler for a request and build the response message."""
         handler = self._handlers.get(request.type)
         if handler is None:
-            self.channel.send_error(
-                request.request_id,
-                "COMMAND_NOT_ALLOWED",
-                f"Unknown command: {request.type}",
-            )
-            return
+            return Response(
+                request_id=request.request_id,
+                ok=False,
+                error={
+                    "code": "COMMAND_NOT_ALLOWED",
+                    "message": f"Unknown command: {request.type}",
+                    "retryable": False,
+                    "correlation_id": request.request_id,
+                },
+            ).to_dict()
 
         try:
             payload = handler(request)
         except VyDrillError as exc:
-            self.channel.send_response(
-                Response(
-                    request_id=request.request_id,
-                    ok=False,
-                    error={**exc.to_dict(), "correlation_id": request.request_id},
-                )
-            )
-            return
+            return Response(
+                request_id=request.request_id,
+                ok=False,
+                error={**exc.to_dict(), "correlation_id": request.request_id},
+            ).to_dict()
         except Exception as exc:
             logger.exception("command failed", extra={"component": "ipc"})
-            self.channel.send_response(
-                Response(
-                    request_id=request.request_id,
-                    ok=False,
-                    error={
-                        "code": "INTERNAL_ERROR",
-                        "message": str(exc)[:300],
-                        "retryable": False,
-                        "correlation_id": request.request_id,
-                    },
-                )
-            )
-            return
+            return Response(
+                request_id=request.request_id,
+                ok=False,
+                error={
+                    "code": "INTERNAL_ERROR",
+                    "message": str(exc)[:300],
+                    "retryable": False,
+                    "correlation_id": request.request_id,
+                },
+            ).to_dict()
 
-        self.channel.send_response(
-            Response(request_id=request.request_id, ok=True, payload=payload)
-        )
+        return Response(request_id=request.request_id, ok=True, payload=payload).to_dict()
 
     def _publish_event(self, job_id: str, event_type: str, payload: dict) -> None:
         """Forward a job event to the host."""
@@ -269,10 +243,11 @@ class IpcServer:
         return self.app.status()
 
     def _handle_source_list(self, request: Request) -> dict[str, Any]:
+        catalogue = format_catalogue(self.app.capabilities)
         return {
             "adapters": self.app.registry.capabilities(),
-            "audio_formats": available_audio_formats(self.app.capabilities),
-            "video_containers": VIDEO_CONTAINERS,
+            "audio_formats": catalogue["audio_formats"],
+            "video_containers": catalogue["video_containers"],
         }
 
     def _handle_validate_url(self, request: Request) -> dict[str, Any]:
@@ -425,18 +400,55 @@ class IpcServer:
         payload = request.payload
         source = str(payload.get("path") or "")
         config = JobConfig.from_dict(payload.get("config") or {})
-        config.url = f"file://{source}"
-        config.extra["local_source"] = source
-        config.extra["conversion"] = True
 
-        job = self.app.jobs.create_job(config, title=Path(source).name)
+        job = self.app.jobs.create_conversion_job(source, config, title=payload.get("title"))
         self.app.worker_pool.submit(job.id)
         return {"job_id": job.id, "job": job.to_dict()}
+
+    def _handle_history_clear(self, request: Request) -> dict[str, Any]:
+        """Remove finished job records from the history.
+
+        Media files are never deleted — only the job records (architecture §16.3).
+        """
+        removed = self.app.job_repo.clear_history()
+        return {"ok": True, "removed": removed}
+
+    def _handle_fetch_binaries(self, request: Request) -> dict[str, Any]:
+        """Provision FFmpeg/FFprobe for this operating system.
+
+        This is an explicit, user-initiated download of the build that matches
+        the running OS and CPU. Binaries are never replaced silently.
+        """
+        result = self.app.binaries.fetch()
+        self.app.refresh_capabilities()
+        return result
 
     def _handle_library_search(self, request: Request) -> dict[str, Any]:
         query = str(request.payload.get("query") or "")
         items = self.app.library_repo.search(query, limit=int(request.payload.get("limit") or 200))
         return {"items": items}
+
+    # -- native integration --------------------------------------------------
+
+    def _handle_select_directory(self, request: Request) -> dict[str, Any]:
+        """Open the operating system's folder picker."""
+        title = str(request.payload.get("title") or "Choose a folder")
+        path = select_directory(title)
+        return {"path": path, "cancelled": path is None}
+
+    def _handle_select_file(self, request: Request) -> dict[str, Any]:
+        """Open the operating system's file picker."""
+        title = str(request.payload.get("title") or "Choose a file")
+        kind = str(request.payload.get("kind") or "media")
+        path = select_file(title, kind)
+        return {"path": path, "cancelled": path is None}
+
+    def _handle_reveal(self, request: Request) -> dict[str, Any]:
+        """Show a file in the operating system's file manager."""
+        path = str(request.payload.get("path") or "")
+        if not path:
+            raise VyDrillError("No path was given.", code="INPUT_INVALID_OPTION")
+        return {"ok": reveal_in_folder(path)}
 
     def _handle_library_remove(self, request: Request) -> dict[str, Any]:
         library_id = str(request.payload.get("library_id") or "")
@@ -465,7 +477,7 @@ class IpcServer:
             self.app.binaries.user_ffmpeg = incoming.get("user_ffmpeg_path")
             self.app.binaries.user_ffprobe = incoming.get("user_ffprobe_path")
             self.app.binaries.invalidate()
-            self.app.capabilities = probe_capabilities(self.app.binaries)
+            self.app.refresh_capabilities()
 
         return {"settings": {**DEFAULT_SETTINGS, **self.app.settings_repo.all()}}
 
@@ -474,16 +486,17 @@ class IpcServer:
 
     def _handle_capabilities(self, request: Request) -> dict[str, Any]:
         if request.payload.get("refresh"):
-            self.app.capabilities = probe_capabilities(self.app.binaries)
+            self.app.refresh_capabilities()
+        catalogue = format_catalogue(self.app.capabilities)
         return {
             "capabilities": self.app.capabilities.to_dict(),
-            "audio_formats": available_audio_formats(self.app.capabilities),
-            "video_containers": VIDEO_CONTAINERS,
+            **catalogue,
         }
 
     def _handle_diagnostics_health(self, request: Request) -> dict[str, Any]:
         return {
             "binaries": self.app.binaries.health(),
+            "javascript": js_runtime_health(self.app.user_javascript_path),
             "capabilities": self.app.capabilities.to_dict(),
             "database_healthy": self.app.db.integrity_check(),
             "schema_version": self.app.db.schema_version,

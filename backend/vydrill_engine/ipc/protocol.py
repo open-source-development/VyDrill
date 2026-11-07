@@ -64,11 +64,22 @@ class Request:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Request:
+        """Build a request from a wire message.
+
+        Raises:
+            ProtocolError: If the message declares a protocol version this
+                engine does not speak.
+        """
+        version = int(data.get("protocol_version") or PROTOCOL_VERSION)
+        if version != PROTOCOL_VERSION:
+            raise ProtocolError(
+                f"Unsupported protocol version {version}; this engine speaks v{PROTOCOL_VERSION}."
+            )
         return cls(
             request_id=str(data.get("request_id") or ""),
             type=str(data.get("type") or ""),
             payload=data.get("payload") or {},
-            protocol_version=int(data.get("protocol_version") or PROTOCOL_VERSION),
+            protocol_version=version,
         )
 
 

@@ -64,7 +64,8 @@ def sidecar(tmp_path: Path):
     env = dict(os.environ)
     env["VYDRILL_PORTABLE"] = "1"
     env["PYTHONUNBUFFERED"] = "1"
-    env["VYDRILL_DATA_DIR"] = str(tmp_path)
+    env["VYDRILL_DATA_ROOT"] = str(tmp_path / "data")
+    env["VYDRILL_CONFIG_ROOT"] = str(tmp_path / "config")
 
     process = subprocess.Popen(
         [sys.executable, "-m", "vydrill_engine"],
@@ -174,6 +175,8 @@ def test_engine_exits_when_stdin_closes(tmp_path: Path) -> None:
     env = dict(os.environ)
     env["VYDRILL_PORTABLE"] = "1"
     env["PYTHONUNBUFFERED"] = "1"
+    env["VYDRILL_DATA_ROOT"] = str(tmp_path / "data")
+    env["VYDRILL_CONFIG_ROOT"] = str(tmp_path / "config")
 
     process = subprocess.Popen(
         [sys.executable, "-m", "vydrill_engine"],

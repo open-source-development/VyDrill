@@ -60,6 +60,7 @@ struct AppState {
 /// sidecar is not running, or when the engine reports a failure.
 #[tauri::command]
 async fn vydrill_request(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     command: String,
     payload: Option<Value>,
@@ -72,15 +73,14 @@ async fn vydrill_request(
     }
 
     let payload = payload.unwrap_or_else(|| json!({}));
+
+    // `get_or_try_init` starts the engine on the first request and returns
+    // the same handle to every later one. The sidecar handle is needed so the
+    // reader task can push engine events to the webview.
     let sidecar = state
         .sidecar
-        .get_or_init(|| async {
-            Sidecar::spawn(tauri::AppHandle::current())
-                .await
-                .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)
-        })
-        .await
-        .map_err(|error| SidecarError::Spawn(error.to_string()))?;
+        .get_or_try_init(|| Sidecar::spawn(app.clone()))
+        .await?;
 
     sidecar.request(&command, payload).await
 }

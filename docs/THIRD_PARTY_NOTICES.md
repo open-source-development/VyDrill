@@ -5,9 +5,14 @@
 **Controlling baseline:** [`ARCHITECTURE.md`](./ARCHITECTURE.md) §11.4, §19
 
 VyDrill redistributes and depends on the third-party software listed below.
-This file is regenerated for every release and must match the binaries actually
-shipped. The FFmpeg-specific notice that ships alongside the bundled binaries
-is [`../tools/ffmpeg/licenses/THIRD_PARTY_NOTICES.md`](../tools/ffmpeg/licenses/THIRD_PARTY_NOTICES.md).
+This file is regenerated for every release and must match the dependencies
+actually shipped. The FFmpeg-specific notice that ships alongside the bundled
+binaries is [`../tools/ffmpeg/licenses/THIRD_PARTY_NOTICES.md`](../tools/ffmpeg/licenses/THIRD_PARTY_NOTICES.md).
+
+VyDrill ships **one** OS-neutral distribution. It contains no native
+executables: the application is pure Python plus a compiled web interface.
+FFmpeg and FFprobe are the only platform-specific binaries, and they are
+resolved at runtime rather than bundled.
 
 ---
 
@@ -122,57 +127,85 @@ build instructions are in `build/scripts/build-ffmpeg.sh`.
 | Licence | The Unlicense (public domain) |
 | Licence text | https://github.com/yt-dlp/yt-dlp/blob/master/LICENSE |
 
-yt-dlp is bundled into the Python sidecar as a source-adapter library, not as a
-separate process.
+yt-dlp is installed as a library dependency and imported as a source-adapter
+library, not as a separate process. It is what gives VyDrill its coverage of
+every site it supports, through the universal adapter.
+
+---
+
+## 3.1 yt-dlp-ejs
+
+| Field | Value |
+|---|---|
+| Component | yt-dlp-ejs (JavaScript challenge-solver scripts) |
+| Version | 0.8.0 |
+| Upstream | https://github.com/yt-dlp/yt-dlp-ejs |
+| Licence | The Unlicense (public domain) — the same terms as yt-dlp |
+| Licence text | https://github.com/yt-dlp/yt-dlp-ejs/blob/master/LICENSE |
+
+Several sites answer with a JavaScript challenge page that has to be solved
+before the real media formats can be listed. `yt-dlp-ejs` ships those solver
+scripts as ordinary JavaScript inside the wheel, so VyDrill never has to fetch
+executable code from the network at runtime.
+
+The JavaScript **engine** that runs the scripts is not redistributed. VyDrill
+uses one that is already installed on the machine (Deno, Node.js 22 or newer,
+Bun or QuickJS) or one the user points it at in Settings. When no engine is
+available the application still runs; only the challenge-protected sources are
+affected.
 
 ---
 
 ## 4. Python runtime and packages
 
-The PyInstaller sidecar bundles the Python runtime and the packages below. Each
-retains its own licence.
+The wheel depends on the packages below. Each retains its own licence.
 
-| Package | Version | Licence |
-|---|---|---|
-| yt-dlp | 2026.10.26 | Unlicense |
-| requests | 2.34.2 | Apache-2.0 |
-| urllib3 | 2.8.0 | MIT |
-| certifi | 2026.10.23 | MPL-2.0 |
-| charset-normalizer | 3.5.2 | MIT |
-| idna | 3.20 | BSD-3-Clause |
+### 4.1 Runtime dependencies (redistributed with the application)
 
-Development-only tooling (not redistributed in the application): `pytest`,
-`pytest-asyncio`, `ruff`, `mypy`, `pyinstaller` and their transitive
-dependencies.
+| Package | Version | Licence | Purpose |
+|---|---|---|---|
+| yt-dlp | 2026.10.26 | Unlicense | The extraction library behind every source adapter |
+| yt-dlp-ejs | 0.8.0 | Unlicense | The JavaScript challenge-solver scripts yt-dlp needs for protected sites |
+| pywebview | 6.2.1 | BSD-3-Clause | Hosts the interface in the operating system's webview |
+| requests | 2.34.2 | Apache-2.0 | A transitive dependency of yt-dlp |
+| urllib3 | 2.8.0 | MIT | A transitive dependency of requests |
+| certifi | 2026.10.23 | MPL-2.0 | A transitive dependency of requests |
+| charset-normalizer | 3.5.2 | MIT | A transitive dependency of requests |
+| idna | 3.20 | BSD-3-Clause | A transitive dependency of requests |
+| proxy_tools | 0.1.0 | MIT | A transitive dependency of pywebview |
+| typing_extensions | 4.16.0 | PSF-2.0 | A transitive dependency of pywebview |
+
+The optional `ffmpeg` extra adds:
+
+| Package | Version | Licence | Purpose |
+|---|---|---|---|
+| static-ffmpeg | 2.7 | MIT | Provisions a matching FFmpeg/FFprobe build for the running OS |
+
+### 4.2 Optional extra
+
+The `vydrill[ffmpeg]` extra installs `static-ffmpeg`, which supplies a
+prebuilt FFmpeg and FFprobe for the operating system the application is
+running on. It is **not** required: VyDrill also finds FFmpeg on the system
+`PATH` or at a user-configured path.
+
+### 4.3 Development-only tooling (not redistributed)
+
+`pytest`, `pytest-asyncio`, `ruff`, `mypy`, `build`, `wheel` and their
+transitive dependencies.
 
 > **Note on `certifi`.** `certifi` is MPL-2.0. MPL-2.0 is a file-level
 > copyleft licence: it requires that modifications to the bundled Mozilla CA
 > certificate bundle be published, but it does not affect the licensing of the
 > work that merely links against it. The unmodified bundle is redistributed.
 
----
-
-## 5. Rust crates (desktop host)
-
-| Crate | Licence |
-|---|---|
-| tauri | MIT / Apache-2.0 |
-| tauri-plugin-dialog | MIT / Apache-2.0 |
-| tauri-plugin-opener | MIT / Apache-2.0 |
-| tauri-plugin-single-instance | MIT / Apache-2.0 |
-| serde | MIT / Apache-2.0 |
-| serde_json | MIT / Apache-2.0 |
-| tokio | MIT |
-| thiserror | MIT / Apache-2.0 |
-| log | MIT / Apache-2.0 |
-| env_logger | MIT / Apache-2.0 |
-
-The exact resolved versions and the full transitive inventory are published as
-a machine-readable SBOM with each release.
+> **Note on `pywebview`.** `pywebview` is BSD-3-Clause and links against the
+> operating system's own webview engine (WebView2 on Windows, WKWebView on
+> macOS, WebKitGTK on Linux). Those engines are supplied by the operating
+> system and are not redistributed by VyDrill.
 
 ---
 
-## 6. Front-end packages
+## 5. Front-end packages
 
 ### Runtime dependencies
 
@@ -180,9 +213,6 @@ a machine-readable SBOM with each release.
 |---|---|---|
 | react | 19.3.1 | MIT |
 | react-dom | 19.3.1 | MIT |
-| @tauri-apps/api | 2.12.4 | MIT / Apache-2.0 |
-| @tauri-apps/plugin-dialog | 2.8.4 | MIT / Apache-2.0 |
-| @tauri-apps/plugin-opener | 2.7.2 | MIT / Apache-2.0 |
 | lucide-react | 1.67.0 | ISC |
 | clsx | 2.1.1 | MIT |
 | tailwind-merge | 3.7.0 | MIT |
@@ -194,16 +224,41 @@ a machine-readable SBOM with each release.
 | vite | 8.3.5 | MIT |
 | vitest | 5.1.0 | MIT |
 | typescript | 5.9.3 | Apache-2.0 |
+| typescript-eslint | 8.72.1 | MIT |
+| eslint | 9.39.5 | MIT |
+| @eslint/js | 9.39.5 | MIT |
+| eslint-plugin-react-hooks | 5.2.0 | MIT |
+| eslint-plugin-react-refresh | 0.4.26 | MIT |
+| globals | 15.15.0 | MIT |
 | tailwindcss | 4.3.4 | MIT |
 | @tailwindcss/vite | 4.3.4 | MIT |
 | @vitejs/plugin-react | 6.2.1 | MIT |
 | @testing-library/react | 16.3.3 | MIT |
 | @testing-library/jest-dom | 7.0.1 | MIT |
 | jsdom | 30.1.3 | MIT |
+| @types/node | 26.6.6 | MIT |
+| @types/react | 19.3.1 | MIT |
+| @types/react-dom | 19.3.1 | MIT |
+
+### Retired front-end packages
+
+The following packages belonged to the retired Tauri host and are **no longer
+dependencies**. They are recorded here for audit purposes only:
+
+| Package | Licence | Status |
+|---|---|---|
+| `@tauri-apps/api` | MIT / Apache-2.0 | Removed |
+| `@tauri-apps/plugin-dialog` | MIT / Apache-2.0 | Removed |
+| `@tauri-apps/plugin-opener` | MIT / Apache-2.0 | Removed |
+
+The same applies to the retired Rust crates (`tauri`, `serde`, `tokio` and the
+rest of the host's dependency tree): the host now lives in
+`apps/desktop/legacy/tauri-host/` as reference material and is neither built
+nor shipped.
 
 ---
 
-## 7. Fonts and icons
+## 6. Fonts and icons
 
 | Asset | Licence | Notes |
 |---|---|---|
@@ -213,7 +268,7 @@ a machine-readable SBOM with each release.
 
 ---
 
-## 8. Source terms and acceptable use
+## 7. Source terms and acceptable use
 
 VyDrill retrieves media only from sources the user is authorised to use. Each
 adapter is reviewed individually before it is enabled, and the review is
@@ -227,11 +282,14 @@ non-retryable by design.
 
 ---
 
-## 9. Release checklist
+## 8. Release checklist
 
 Before publishing a release, confirm that:
 
-- [ ] This file has been regenerated and matches the shipped binaries.
+- [ ] This file has been regenerated and matches the shipped dependencies.
+- [ ] The resolved Python dependency versions match §4 (a lockfile is
+      generated from the installed environment for the release).
+- [ ] The resolved Node dependency versions match §5.
 - [ ] Every target's `build-manifest.json` exists, records a licence, and its
       binary checksums match the staged files.
 - [ ] The `library_licences` inventory in each manifest matches the libraries

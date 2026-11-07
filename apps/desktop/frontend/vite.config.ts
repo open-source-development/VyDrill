@@ -11,23 +11,21 @@ export default defineConfig({
       "@": fileURLToPath(new URL("./src", import.meta.url)),
     },
   },
-  // Tauri expects a fixed port and does not want vite to obscure rust errors.
   clearScreen: false,
   server: {
     port: 1420,
     strictPort: true,
     host: false,
-    watch: {
-      ignored: ["**/src-tauri/**"],
-    },
   },
-  envPrefix: ["VITE_", "TAURI_"],
+  envPrefix: ["VITE_"],
   build: {
-    // Tauri uses Chromium on Windows and WebKit on macOS and Linux.
-    target: process.env.TAURI_ENV_PLATFORM === "windows" ? "chrome105" : "safari13",
-    // Rolldown-Vite ships an Oxc minifier; no external esbuild binary needed.
-    minify: process.env.TAURI_ENV_DEBUG ? false : true,
-    sourcemap: !!process.env.TAURI_ENV_DEBUG,
+    // The desktop shell renders this build in the operating system's own
+    // webview: WebView2 (Chromium) on Windows, WKWebView on macOS and
+    // WebKitGTK on Linux. The target keeps the output inside the feature set
+    // all three engines share.
+    target: ["es2020", "safari15"],
+    minify: process.env.VYDRILL_DEBUG ? false : true,
+    sourcemap: !!process.env.VYDRILL_DEBUG,
     outDir: "dist",
     emptyOutDir: true,
   },
@@ -35,5 +33,9 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     setupFiles: ["./src/test/setup.ts"],
+    // Only TypeScript sources are tests. Naming the extensions explicitly
+    // stops a stray compiled `.js` file from being collected as a second
+    // copy of a test, which would silently double the test count.
+    include: ["src/**/*.test.{ts,tsx}"],
   },
 });

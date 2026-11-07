@@ -2,23 +2,75 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, master]
   pull_request:
-    branches: [main]
+    branches: [main, master]
   workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 env:
-  CARGO_TERM_COLOR: always
-  RUST_BACKTRACE: 1
+  PYTHONUTF8: "1"
+  # The engine writes its database, logs and cache here during the tests.
+  # `VYDRILL_DATA_ROOT` works on every operating system, unlike the XDG
+  # variables, which exist only on Linux.
+  VYDRILL_DATA_ROOT: ${{ github.workspace }}/.ci-data
+  VYDRILL_CONFIG_ROOT: ${{ github.workspace }}/.ci-config
 
 jobs:
-  backend:
-    name: Python engine
-    runs-on: ubuntu-latest
+  python:
+    name: Python ${{ matrix.python-version }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Type check
+        run: mypy
+
+      - name: Test
+        run: pytest -v
+
+      - name: Upload the test report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-${{ matrix.os }}-py${{ matrix.python-version }}
+          path: ${{ github.workspace }}/.ci-data/logs
+          retention-days: 7
+          if-no-files-found: ignore
+
+  ffmpeg:
+    name: FFmpeg media suite (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
 
@@ -27,30 +79,35 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: backend/pyproject.toml
+          cache-dependency-path: pyproject.toml
+
+      - name: Install FFmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Install FFmpeg (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg || brew upgrade ffmpeg
+
+      - name: Install FFmpeg (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg --no-progress -y
+
+      - name: Report the FFmpeg build
+        shell: bash
+        run: |
+          ffmpeg -version | head -n 1
+          ffprobe -version | head -n 1
 
       - name: Install dependencies
-        working-directory: backend
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
 
-      - name: Lint
-        working-directory: backend
-        run: ruff check .
-
-      - name: Type check
-        working-directory: backend
-        run: mypy vydrill_engine
-
-      - name: Test
-        working-directory: backend
-        run: pytest -v
-
-      - name: Verify FFmpeg is available for the media tests
-        run: |
-          ffmpeg -version | head -n 1
-          ffprobe -version | head -n 1
+      - name: Run the media and processing tests
+        run: pytest -v backend/tests/test_media.py backend/tests/test_processing_pipeline.py
 
   frontend:
     name: Frontend
@@ -58,6 +115,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Node 22 is also the JavaScript runtime yt-dlp needs for the sites that
+      # answer with a challenge page, so the live integration test can reach
+      # them.
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
@@ -65,13 +125,36 @@ jobs:
           cache: npm
           cache-dependency-path: apps/desktop/frontend/package-lock.json
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      # The frontend suite contains a live integration test that starts the
+      # real Python engine, so the engine and its dependencies must be present.
+      - name: Install the engine
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
       - name: Install dependencies
         working-directory: apps/desktop/frontend
         run: npm ci
 
+      - name: Lint
+        working-directory: apps/desktop/frontend
+        run: npm run lint
+
       - name: Type check
         working-directory: apps/desktop/frontend
-        run: npx tsc -b
+        run: npm run typecheck
 
       - name: Test
         working-directory: apps/desktop/frontend
@@ -81,40 +164,23 @@ jobs:
         working-directory: apps/desktop/frontend
         run: npm run build
 
-  desktop:
-    name: Desktop host (${{ matrix.label }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: linux
-            os: ubuntu-22.04
-          - label: windows
-            os: windows-latest
-          - label: macos
-            os: macos-latest
-    runs-on: ${{ matrix.os }}
+      - name: Check that the build produced an entry point
+        working-directory: apps/desktop/frontend
+        run: test -f dist/index.html
+
+  distribution:
+    name: Distribution
+    runs-on: ubuntu-latest
+    needs: [python, frontend]
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Linux system dependencies
-        if: matrix.os == 'ubuntu-22.04'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            build-essential curl wget file \
-            libxdo-dev libssl-dev \
-            libayatana-appindicator3-dev librsvg2-dev
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
-          components: clippy, rustfmt
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: apps/desktop/src-tauri
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -123,47 +189,80 @@ jobs:
           cache: npm
           cache-dependency-path: apps/desktop/frontend/package-lock.json
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install frontend dependencies
-        working-directory: apps/desktop/frontend
-        run: npm ci
-
-      - name: Install Tauri CLI
-        working-directory: apps/desktop/frontend
-        run: npm install --no-save @tauri-apps/cli@^2
-
-      - name: Build the Python sidecar
-        shell: bash
+      - name: Build the wheel, the source distribution and the portable bundle
         run: |
-          case "${{ matrix.os }}" in
-            ubuntu-*)   TARGET=linux-x86_64 ;;
-            windows-*)  TARGET=windows-x86_64 ;;
-            macos-*)    TARGET=macos-arm64 ;;
-          esac
-          bash build/scripts/build-sidecar.sh "$TARGET"
+          python -m pip install --upgrade pip
+          pip install "build>=1.2" wheel
+          python build/scripts/build_distribution.py --no-isolation
 
-      - name: Check Rust formatting
-        working-directory: apps/desktop/src-tauri
-        run: cargo fmt --check
+      - name: Check the produced artefacts
+        run: |
+          ls -la dist/
+          test -f "dist/vydrill-1.0.0-py3-none-any.whl"
+          test -f "dist/vydrill-1.0.0.tar.gz"
+          test -f "dist/vydrill-1.0.0-portable.zip"
+          test -f "dist/vydrill.pyz"
 
-      - name: Clippy
-        working-directory: apps/desktop/src-tauri
-        run: cargo clippy -- -D warnings
+      - name: Install the wheel into a clean environment and run it
+        run: |
+          python -m venv .verify
+          .verify/bin/python -m pip install --upgrade pip
+          .verify/bin/python -m pip install dist/vydrill-1.0.0-py3-none-any.whl
+          .verify/bin/vydrill --version
+          .verify/bin/python -c "import vydrill_engine, vydrill_desktop; print('packages import cleanly')"
 
-      - name: Build the desktop bundle
-        working-directory: apps/desktop/src-tauri
-        run: npx --prefix ../frontend tauri build --ci
+      - name: Smoke-start the application and check that it serves the interface
+        run: |
+          .verify/bin/vydrill --no-window --port 0 > /tmp/vydrill-smoke.log 2>&1 &
+          APP_PID=$!
+          for _ in $(seq 1 60); do
+            if grep -q "is running at" /tmp/vydrill-smoke.log; then
+              break
+            fi
+            sleep 0.5
+          done
+          cat /tmp/vydrill-smoke.log
+          grep -q "is running at" /tmp/vydrill-smoke.log
+          # The address is printed with the session token, so the health probe
+          # can use the clean URL.
+          PORT=$(sed -n 's#.*running at http://127\.0\.0\.1:\([0-9]*\)/.*#\1#p' /tmp/vydrill-smoke.log | head -n 1)
+          test -n "$PORT"
+          curl --fail --silent "http://127.0.0.1:${PORT}/api/v1/health"
+          echo
+          kill "$APP_PID" || true
+          wait "$APP_PID" || true
 
-      - name: Upload the bundle
+      - name: Start the portable bundle and check that it serves the interface
+        run: |
+          .verify/bin/python dist/vydrill-1.0.0-portable/vydrill.pyz --no-window --port 0 \
+            > /tmp/vydrill-portable.log 2>&1 &
+          APP_PID=$!
+          for _ in $(seq 1 60); do
+            if grep -q "is running at" /tmp/vydrill-portable.log; then
+              break
+            fi
+            sleep 0.5
+          done
+          cat /tmp/vydrill-portable.log
+          grep -q "is running at" /tmp/vydrill-portable.log
+          PORT=$(sed -n 's#.*running at http://127\.0\.0\.1:\([0-9]*\)/.*#\1#p' /tmp/vydrill-portable.log | head -n 1)
+          test -n "$PORT"
+          curl --fail --silent "http://127.0.0.1:${PORT}/api/v1/health"
+          echo
+          kill "$APP_PID" || true
+          wait "$APP_PID" || true
+
+      - name: Upload the distribution
         uses: actions/upload-artifact@v4
         with:
-          name: vydrill-${{ matrix.label }}
-          path: apps/desktop/src-tauri/target/release/bundle/
-          retention-days: 7
+          name: vydrill-distribution
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+            dist/*.zip
+            dist/vydrill.pyz
+          retention-days: 14
+          if-no-files-found: error
 
   security:
     name: Security scans
@@ -171,26 +270,53 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Audit Python dependencies
-        working-directory: backend
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Audit the Python dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
-          pip-audit --strict || true
+          pip install pip-audit
+          pip-audit --strict
 
-      - name: Audit Node dependencies
+      - name: Audit the Node dependencies
         working-directory: apps/desktop/frontend
         run: |
           npm ci
           npm audit --audit-level=high
 
       - name: Check for committed binaries
+        shell: bash
         run: |
           echo "Checking that no large binaries are committed…"
-          find . -type f \( -name 'ffmpeg' -o -name 'ffprobe' -o -name '*.exe' \) \
+          find . -type f \( -name 'ffmpeg' -o -name 'ffprobe' -o -name 'ffmpeg.exe' -o -name 'ffprobe.exe' \) \
             -not -path './.git/*' -not -path '*/node_modules/*' \
-            -not -path '*/target/*' -not -path '*/.venv/*' | tee /tmp/found.txt
+            -not -path '*/.venv/*' -not -path '*/target/*' | tee /tmp/found.txt
           if [ -s /tmp/found.txt ]; then
-            echo "::error::Large binaries must be published as release assets, not committed."
+            echo "::error::FFmpeg binaries must be provisioned at runtime, not committed."
             exit 1
           fi
+
+      - name: Check that the retired host stays out of the build
+        shell: bash
+        run: |
+          echo "The retired Tauri host must not be packaged or built."
+          # Only the files that decide what is shipped are checked.
+          PACKAGING_FILES="pyproject.toml setup.py setup.cfg MANIFEST.in"
+          for file in $PACKAGING_FILES; do
+            [ -f "$file" ] || continue
+            if grep -n "src-tauri\|tauri-host" "$file"; then
+              echo "::error::$file still refers to the retired Tauri host."
+              exit 1
+            fi
+          done
+          if grep -rn "src-tauri\|tauri-host" build/scripts --include="*.py" --include="*.sh"; then
+            echo "::error::A build script still refers to the retired Tauri host."
+            exit 1
+          fi
+          echo "No packaging file refers to the retired host."

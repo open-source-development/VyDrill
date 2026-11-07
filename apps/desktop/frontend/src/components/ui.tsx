@@ -386,8 +386,19 @@ export function Spinner({ className }: { className?: string }) {
   return <Loader2 className={cn("size-4 animate-spin text-muted", className)} aria-label="Loading" />;
 }
 
+/**
+ * A placeholder block shown while data is loading.
+ *
+ * It renders a `<span>` rather than a `<div>` so it is valid inside phrasing
+ * content such as a `<p>`; `display: block` keeps the layout identical.
+ */
 export function Skeleton({ className }: { className?: string }) {
-  return <div className={cn("animate-pulse rounded-md bg-surface-sunken", className)} />;
+  return (
+    <span
+      aria-hidden
+      className={cn("block animate-pulse rounded-md bg-surface-sunken", className)}
+    />
+  );
 }
 
 // -- Misc -------------------------------------------------------------------

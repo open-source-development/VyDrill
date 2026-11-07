@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
+from .errors import InvalidOptionError
 from .jobs import JobPriority, JobState
 
 
@@ -260,9 +261,15 @@ class JobConfig:
     processing_mode: ProcessingMode = ProcessingMode.DIRECT
     audio_format: str | None = None
     audio_bitrate: str | None = None
+    audio_codec: str | None = None
+    audio_stream_index: int = 0
     video_codec: str | None = None
     video_height: int | None = None
     fps: float | None = None
+    video_bitrate: str | None = None
+    crf: int | None = None
+    preset: str | None = None
+    custom_format: str | None = None
     embed_thumbnail: bool = False
     embed_metadata: bool = True
     embed_subtitles: bool = False
@@ -287,9 +294,15 @@ class JobConfig:
             "processing_mode": self.processing_mode.value,
             "audio_format": self.audio_format,
             "audio_bitrate": self.audio_bitrate,
+            "audio_codec": self.audio_codec,
+            "audio_stream_index": self.audio_stream_index,
             "video_codec": self.video_codec,
             "video_height": self.video_height,
             "fps": self.fps,
+            "video_bitrate": self.video_bitrate,
+            "crf": self.crf,
+            "preset": self.preset,
+            "custom_format": self.custom_format,
             "embed_thumbnail": self.embed_thumbnail,
             "embed_metadata": self.embed_metadata,
             "embed_subtitles": self.embed_subtitles,
@@ -306,8 +319,20 @@ class JobConfig:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> JobConfig:
+        """Build a config from a wire payload.
+
+        Unknown keys are rejected rather than silently dropped: a typo in a
+        format option must not look like a successful request that quietly
+        ignored what the user asked for.
+        """
         known = set(cls.__slots__)
-        kwargs = {k: v for k, v in data.items() if k in known}
+        unknown = sorted(k for k in data if k not in known)
+        if unknown:
+            raise InvalidOptionError(
+                f"Unknown configuration field(s): {', '.join(unknown)}",
+                details={"fields": unknown},
+            )
+        kwargs = dict(data)
         mode = kwargs.get("processing_mode")
         if isinstance(mode, str):
             kwargs["processing_mode"] = ProcessingMode(mode)

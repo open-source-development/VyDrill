@@ -1,10 +1,19 @@
 """FFmpeg / FFprobe binary resolution and health checking (architecture §10.4).
 
-Resolution order:
+VyDrill ships **no** per-OS binaries, so the external tools are resolved at
+runtime instead. The resolution order is:
 
 1. A user-configured external path (advanced setting, validated).
-2. The bundled per-target binary shipped next to the application.
-3. Any ``ffmpeg`` / ``ffprobe`` found on ``PATH``.
+2. Binaries already provisioned by the ``static-ffmpeg`` Python package
+   (pip-installable, selects the right build for the running OS/CPU).
+3. A binary staged in the repository's ``tools/ffmpeg/binaries`` folder
+   (development builds).
+4. Any ``ffmpeg`` / ``ffprobe`` found on ``PATH``.
+
+The resolver never downloads and executes a replacement binary silently
+(architecture §10.4). Provisioning through ``static-ffmpeg`` is an **explicit**
+action triggered from the Diagnostics screen (:meth:`BinaryManager.fetch`), and
+the first run of that action reports exactly what will be downloaded.
 
 We never download and execute a replacement binary silently. The resolver
 verifies the executable exists, is executable where required, and reports a
@@ -30,6 +39,13 @@ FFPROBE = "ffprobe"
 #: Executable filename per platform.
 EXE_NAME = {"windows": ".exe", "macos": "", "linux": ""}
 
+#: Provenance labels reported in the diagnostics screen.
+SOURCE_USER = "user"
+SOURCE_STATIC = "static-ffmpeg"
+SOURCE_BUNDLED = "bundled"
+SOURCE_PATH = "path"
+SOURCE_MISSING = "missing"
+
 
 def _exe(stem: str) -> str:
     return f"{stem}{EXE_NAME.get(detect_platform(), '')}"
@@ -43,7 +59,7 @@ class BinaryStatus:
     found: bool
     path: str | None = None
     version: str | None = None
-    source: str = "missing"  # bundled | path | user | missing
+    source: str = SOURCE_MISSING
     error: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -75,6 +91,7 @@ class BinaryManager:
     # -- candidate discovery ------------------------------------------------
 
     def _bundled_candidates(self, stem: str) -> list[Path]:
+        """Repository-local binaries, used by development builds."""
         if not self.bundled_dir:
             return []
         target = f"{detect_platform()}-{detect_arch()}"
@@ -82,11 +99,44 @@ class BinaryManager:
             self.bundled_dir / target / _exe(stem),
             self.bundled_dir / _exe(stem),
         ]
-        # A frozen sidecar may sit in ../lib/ or ../bin/ relative to itself.
+        # A frozen build may sit in ../bin/ or ../lib/ relative to itself.
         exe_dir = Path(__file__).resolve().parent
         for rel in ("../bin", "../lib", "."):
             candidates.append((exe_dir / rel / target / _exe(stem)).resolve())
         return candidates
+
+    @staticmethod
+    def _static_candidates(stem: str) -> list[Path]:
+        """Binaries already provisioned by the ``static-ffmpeg`` package.
+
+        This never triggers a download: only binaries that are already on disk
+        are considered. Use :meth:`fetch` to provision them explicitly.
+        """
+        try:
+            from static_ffmpeg import run as static_run
+        except ImportError:
+            return []
+
+        try:
+            platform_dir = Path(static_run.get_platform_dir())
+        except Exception:
+            # ``get_platform_dir`` raises for unsupported platforms.
+            return []
+
+        candidates: list[Path] = []
+        if platform_dir.is_dir():
+            for entry in sorted(platform_dir.iterdir()):
+                if entry.is_file() and entry.stem.lower() == stem:
+                    candidates.append(entry)
+        # Some layouts nest the binaries one level deeper.
+        nested = platform_dir / "bin"
+        if nested.is_dir():
+            for entry in sorted(nested.iterdir()):
+                if entry.is_file() and entry.stem.lower() == stem:
+                    candidates.append(entry)
+        return candidates
+
+    # -- resolution ---------------------------------------------------------
 
     def _resolve(self, stem: str, user_path: str | None) -> BinaryStatus:
         status = BinaryStatus(name=stem, found=False)
@@ -97,39 +147,61 @@ class BinaryManager:
             if candidate.is_file() and os.access(candidate, os.X_OK):
                 status.found = True
                 status.path = str(candidate.resolve())
-                status.source = "user"
+                status.source = SOURCE_USER
                 status.version = self._probe_version(candidate)
                 return status
             status.error = f"Configured {stem} path is not an executable file: {user_path}"
             return status
 
-        # 2. Bundled binary for this target.
-        for candidate in self._bundled_candidates(stem):
-            if candidate.is_file():
-                if detect_platform() != "windows" and not os.access(candidate, os.X_OK):
-                    # Try to repair the executable bit (common after unzip/copy).
-                    try:
-                        candidate.chmod(candidate.stat().st_mode | 0o111)
-                    except OSError:
-                        continue
-                if detect_platform() == "windows" or os.access(candidate, os.X_OK):
-                    status.found = True
-                    status.path = str(candidate.resolve())
-                    status.source = "bundled"
-                    status.version = self._probe_version(candidate)
-                    return status
+        # 2. static-ffmpeg (already provisioned; never downloaded implicitly).
+        for candidate in self._static_candidates(stem):
+            resolved = self._accept(candidate, status, SOURCE_STATIC)
+            if resolved:
+                return status
 
-        # 3. System PATH.
+        # 3. Repository-local development build.
+        for candidate in self._bundled_candidates(stem):
+            resolved = self._accept(candidate, status, SOURCE_BUNDLED)
+            if resolved:
+                return status
+
+        # 4. System PATH.
         system = shutil.which(stem)
         if system:
             status.found = True
             status.path = system
-            status.source = "path"
+            status.source = SOURCE_PATH
             status.version = self._probe_version(Path(system))
             return status
 
-        status.error = f"{stem} was not found. Install it or configure a path in Settings."
+        status.error = (
+            f"{stem} was not found. Install the 'static-ffmpeg' package "
+            f"('pip install static-ffmpeg'), put {stem} on your PATH, or set a "
+            f"custom path in Settings."
+        )
         return status
+
+    def _accept(self, candidate: Path, status: BinaryStatus, source: str) -> bool:
+        """Validate a candidate executable and record it on ``status``."""
+        try:
+            if not candidate.is_file():
+                return False
+            if detect_platform() != "windows" and not os.access(candidate, os.X_OK):
+                # Try to repair the executable bit (common after unzip/copy).
+                try:
+                    candidate.chmod(candidate.stat().st_mode | 0o111)
+                except OSError:
+                    return False
+            if detect_platform() != "windows" and not os.access(candidate, os.X_OK):
+                return False
+        except OSError:
+            return False
+
+        status.found = True
+        status.path = str(candidate.resolve())
+        status.source = source
+        status.version = self._probe_version(candidate)
+        return True
 
     @staticmethod
     def _probe_version(executable: Path) -> str | None:
@@ -187,6 +259,61 @@ class BinaryManager:
             "healthy": healthy,
             "target": f"{detect_platform()}-{detect_arch()}",
             "binaries": [ffmpeg.to_dict(), ffprobe.to_dict()],
+            "provisioning": {
+                "static_ffmpeg_installed": self._static_ffmpeg_installed(),
+                "static_ffmpeg_platform": self._static_ffmpeg_platform(),
+                "can_fetch": self._static_ffmpeg_installed(),
+            },
+        }
+
+    @staticmethod
+    def _static_ffmpeg_installed() -> bool:
+        try:
+            import static_ffmpeg  # noqa: F401
+        except ImportError:
+            return False
+        return True
+
+    @staticmethod
+    def _static_ffmpeg_platform() -> str | None:
+        try:
+            from static_ffmpeg import run as static_run
+
+            return static_run.get_platform_key()
+        except Exception:
+            return None
+
+    def fetch(self) -> dict[str, Any]:
+        """Provision FFmpeg/FFprobe through the ``static-ffmpeg`` package.
+
+        This is an explicit, user-initiated action (architecture §10.4: binaries
+        are never replaced silently). It downloads the build that matches the
+        running operating system and CPU architecture.
+        """
+        try:
+            from static_ffmpeg import run as static_run
+        except ImportError as exc:
+            raise BinaryNotFoundError(
+                "The 'static-ffmpeg' package is not installed. "
+                "Run: pip install static-ffmpeg",
+                details={"binary": FFMPEG},
+            ) from exc
+
+        try:
+            executables = static_run.get_or_fetch_platform_executables_else_raise()
+        except Exception as exc:
+            raise BinaryNotFoundError(
+                f"Could not provision FFmpeg for this system: {exc}",
+                details={"binary": FFMPEG},
+                retryable=True,
+            ) from exc
+
+        self.invalidate()
+        return {
+            "ok": True,
+            "platform": self._static_ffmpeg_platform(),
+            "executables": {k: str(v) for k, v in executables.items()},
+            "health": self.health(),
         }
 
     def invalidate(self) -> None:

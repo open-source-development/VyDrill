@@ -19,6 +19,7 @@ from ..diagnostics.logging import get_logger
 from ..domain.errors import (
     MediaProcessError,
     SourceError,
+    UnsupportedCodecError,
     VyDrillError,
 )
 from ..domain.jobs import JobPriority, JobState, validate_transition
@@ -26,11 +27,19 @@ from ..domain.models import (
     Job,
     JobConfig,
     MediaInfo,
+    MediaKind,
     OutputFile,
     PlaylistInfo,
     ProcessingMode,
 )
 from ..download.filenames import build_filename, ensure_within, resolve_collision
+from ..media.capabilities import CapabilitySnapshot
+from ..media.formats import (
+    AUDIO_OUTPUT_FORMATS,
+    VIDEO_CONTAINERS,
+    resolve_audio_encoder,
+    resolve_encoder,
+)
 from ..media.probe import MediaProbeService
 from ..media.process import MediaProcessService
 from ..media.verify import OutputVerifier
@@ -67,6 +76,7 @@ class JobService:
         verifier: OutputVerifier,
         url_policy: UrlPolicyService,
         playlist_concurrency: int = 2,
+        capabilities: Callable[[], CapabilitySnapshot] | None = None,
         on_event: EventSink | None = None,
     ) -> None:
         self.jobs = jobs
@@ -79,8 +89,14 @@ class JobService:
         self.verifier = verifier
         self.url_policy = url_policy
         self.playlist_concurrency = max(1, playlist_concurrency)
+        self._capabilities = capabilities or (lambda: CapabilitySnapshot())
         self.on_event = on_event
         self._lock = threading.RLock()
+
+    @property
+    def capabilities(self) -> CapabilitySnapshot:
+        """The current FFmpeg capability snapshot."""
+        return self._capabilities()
 
     # -- event plumbing -----------------------------------------------------
 
@@ -103,6 +119,7 @@ class JobService:
         """Transition a job, validating the move against the state machine."""
         with self._lock:
             validate_transition(job.state, target)
+            previous = job.state
             self.jobs.update_state(
                 job.id,
                 target,
@@ -116,7 +133,7 @@ class JobService:
                 "job.state_changed",
                 {
                     "state": target.value,
-                    "previous_state": None,
+                    "previous_state": previous.value,
                     "error_code": error_code,
                     "error_message": error_message,
                 },
@@ -189,9 +206,17 @@ class JobService:
         profile: Profile | None = None,
         priority: JobPriority = JobPriority.NORMAL,
     ) -> tuple[Job, list[Job]]:
-        """Create a parent job plus one child job per selected playlist item."""
+        """Create a parent job plus one child job per selected playlist item.
+
+        ``selected_keys`` may name the items either by their source key or by
+        their URL. An empty selection means "every item".
+        """
         selected = set(selected_keys)
-        entries = [e for e in playlist.entries if not selected or e.source_key in selected]
+        entries = [
+            e
+            for e in playlist.entries
+            if not selected or e.source_key in selected or e.url in selected
+        ]
 
         parent_config = JobConfig.from_dict(config.to_dict())
         parent_config.playlist = True
@@ -247,7 +272,9 @@ class JobService:
         attempt_id = self.jobs.start_attempt(job_id, attempt_no)
 
         try:
-            if job.config.playlist:
+            if job.config.extra.get("conversion"):
+                self._run_conversion(job, cancel_event)
+            elif job.config.playlist:
                 self._execute_playlist(job, cancel_event)
             else:
                 self._execute_single(job, cancel_event)
@@ -261,10 +288,18 @@ class JobService:
             raise
 
     def _fail(self, job: Job, exc: VyDrillError) -> None:
+        """Move a job to FAILED.
+
+        The method is idempotent: a failure that is reported twice (once by
+        the step that failed and once by the executor) must not raise an
+        illegal ``FAILED -> FAILED`` transition and hide the real error.
+        """
+        if job.state == JobState.FAILED:
+            return
         try:
             self._set_state(job, JobState.FAILED, error_code=exc.code, error_message=exc.message)
             self._emit(job.id, "job.failed", exc.to_dict())
-        except VyDrillError:
+        except (VyDrillError, ValueError):
             # Already terminal — nothing more to do.
             pass
 
@@ -352,13 +387,18 @@ class JobService:
         def run(child: Job) -> None:
             try:
                 self._run_child(child, cancel_event)
-            except VyDrillError:
-                # The child already recorded its own failure state.
-                pass
-            except Exception:  # pragma: no cover - defensive
+            except VyDrillError as exc:
+                # A child that fails must end in FAILED — the parent reports
+                # the failure, but the child itself is what the UI lists.
+                self._fail(child, exc)
+            except Exception as exc:  # pragma: no cover - defensive
                 logger.exception(
                     "playlist child crashed",
                     extra={"component": "jobs", "job_id": child.id},
+                )
+                self._fail(
+                    child,
+                    VyDrillError(str(exc)[:300], code="INTERNAL_ERROR"),
                 )
 
         workers = max(1, min(self.playlist_concurrency, len(children)))
@@ -421,10 +461,7 @@ class JobService:
 
         # Verify.
         self._set_state(job, JobState.VERIFYING)
-        expect_video = config.processing_mode != ProcessingMode.AUDIO_EXTRACT
-        expect_audio = config.processing_mode != ProcessingMode.AUDIO_EXTRACT or bool(
-            config.audio_format
-        )
+        expect_video, expect_audio = self._expected_streams(info, config)
         try:
             probe = self.verifier.verify(
                 final_path,
@@ -508,6 +545,81 @@ class JobService:
         return "mp4"
 
     @staticmethod
+    def _selected_kind(info: MediaInfo, format_id: str | None) -> MediaKind | None:
+        """Return the kind of the selected source stream, if it is known."""
+        if not format_id:
+            return None
+        for fmt in info.formats:
+            if fmt.format_id == format_id:
+                return fmt.kind
+        return None
+
+    @staticmethod
+    def _expected_streams(info: MediaInfo, config: JobConfig) -> tuple[bool, bool]:
+        """Decide which streams the produced output has to contain.
+
+        The answer follows the **selection**, not only the processing mode:
+        a user who picks an audio-only stream, or writes a raw yt-dlp selector
+        such as ``bestaudio``, must not be rejected for producing a file
+        without a video track. The verifier still insists that the output
+        carries at least one real media stream.
+
+        The logic mirrors :meth:`YtDlpAdapter.build_format_selector`, because
+        that selector decides which streams actually end up in the file:
+
+        * ``AUDIO_EXTRACT`` always produces an audio-only file.
+        * A raw ``custom_format`` wins over everything else and may resolve to
+          an audio-only, a video-only or a merged file.
+        * Two explicit ids are merged, so both streams are expected.
+        * A single video id selects that stream; a single audio id selects
+          audio.
+        * Nothing selected means the default "best video + best audio".
+
+        Returns:
+            ``(expect_video, expect_audio)``.
+        """
+        if config.processing_mode == ProcessingMode.AUDIO_EXTRACT:
+            return False, True
+
+        custom = config.custom_format
+        if custom and str(custom).strip():
+            # A raw selector can legitimately resolve to audio-only,
+            # video-only or a merged file. Any real media stream is fine.
+            return False, False
+
+        has_video_id = bool(config.video_format_id)
+        has_audio_id = bool(config.audio_format_id)
+
+        if not has_video_id and not has_audio_id:
+            # The default selector is "bv*+ba/b". A source without any video
+            # stream (an audio-only feed) still resolves to an audio file.
+            has_video_formats = any(
+                fmt.kind in (MediaKind.VIDEO, MediaKind.VIDEO_ONLY) for fmt in info.formats
+            )
+            if info.formats and not has_video_formats:
+                return False, True
+            return True, True
+
+        video_kind = JobService._selected_kind(info, config.video_format_id)
+        audio_kind = JobService._selected_kind(info, config.audio_format_id)
+
+        expect_video = video_kind in (MediaKind.VIDEO, MediaKind.VIDEO_ONLY)
+        expect_audio = audio_kind in (MediaKind.AUDIO, MediaKind.AUDIO_ONLY)
+
+        if video_kind == MediaKind.VIDEO:
+            # A combined stream carries audio as well.
+            expect_audio = True
+        elif video_kind is None and has_video_id:
+            # The id is unknown to the source listing; trust the selection
+            # and require the stream that the selector guarantees.
+            expect_video = True
+
+        if audio_kind is None and has_audio_id:
+            expect_audio = True
+
+        return expect_video, expect_audio
+
+    @staticmethod
     def _selected_height(info: MediaInfo, config: JobConfig) -> int | None:
         if config.video_height:
             return config.video_height
@@ -554,6 +666,13 @@ class JobService:
                 "windowsfilenames": True,
                 "restrictfilenames": False,
                 "merge_output_format": opts.get("merge_output_format") or config.container or "mp4",
+                # stdout is reserved for the IPC protocol (architecture §9.3), so
+                # yt-dlp's own output is routed into the structured log.
+                "quiet": True,
+                "no_warnings": True,
+                "noprogress": True,
+                "no_color": True,
+                "logger": _YtDlpLogger(),
             }
         )
 
@@ -579,7 +698,7 @@ class JobService:
                 raise MediaProcessError(
                     "Download cancelled.", code="MEDIA_PROCESS_CANCELLED"
                 ) from exc
-            raise _as_source_error(exc, config.url) from exc
+            raise _as_source_error(exc) from exc
 
         if cancel_event.is_set():
             raise MediaProcessError("Download cancelled.", code="MEDIA_PROCESS_CANCELLED")
@@ -644,57 +763,531 @@ class JobService:
         config: JobConfig,
         output_path: Path,
         cancel_event: threading.Event,
+        *,
+        destination: Path | None = None,
     ) -> Path:
-        """Remux when needed so the file matches the requested container."""
-        produced: Path = output_path
-        requested = (config.container or "").lower().lstrip(".")
+        """Apply the requested processing mode to the retrieved file.
 
-        if not requested or not produced.exists():
-            return produced
+        * ``DIRECT`` / ``MERGE`` — yt-dlp already produced the requested
+          stream (or merged the two streams itself), so nothing is left to do.
+        * ``REMUX`` — copy the streams into another container, no re-encode.
+        * ``TRANSCODE`` — decode and re-encode into the requested codec.
+        * ``AUDIO_EXTRACT`` — extract (or re-encode) the audio stream only.
 
-        actual = produced.suffix.lower().lstrip(".")
-        if actual == requested:
-            return produced
+        Args:
+            destination: Where the processed file must be written. ``None``
+                keeps the file beside its source, which is what a download
+                needs; a conversion passes the path the user chose.
+        """
+        mode = config.processing_mode
 
-        # Only remux when the codecs are compatible with the target container.
-        target = produced.with_suffix(f".{requested}")
-        ensure_within(produced.parent, target)
+        if mode in (ProcessingMode.DIRECT, ProcessingMode.MERGE):
+            return output_path
+        if mode == ProcessingMode.REMUX:
+            return self._remux(
+                job, info, config, output_path, cancel_event, destination=destination
+            )
+        if mode == ProcessingMode.TRANSCODE:
+            return self._transcode(
+                job, info, config, output_path, cancel_event, destination=destination
+            )
+        if mode == ProcessingMode.AUDIO_EXTRACT:
+            return self._extract_audio(
+                job, info, config, output_path, cancel_event, destination=destination
+            )
+        return output_path
 
+    def _processing_target(
+        self,
+        source: Path,
+        extension: str,
+        *,
+        destination: Path | None = None,
+        marker: str = "converted",
+    ) -> Path:
+        """Return the path the processed file must be written to.
+
+        The processed file must never be the source file: FFmpeg refuses to
+        read and write the same path, and overwriting the user's own file
+        would destroy it. When the two would collide, a marker is added to
+        the name.
+        """
+        base = destination if destination is not None else source
+        target = base.with_suffix(f".{extension}")
+        try:
+            same_file = target.resolve() == source.resolve()
+        except OSError:  # pragma: no cover - defensive
+            same_file = False
+        if same_file:
+            target = target.with_name(f"{target.stem} ({marker}).{extension}")
+        return target
+
+    def _run_ffmpeg(
+        self,
+        job: Job,
+        args: list[str],
+        *,
+        source: Path,
+        target: Path,
+        info_duration: float | None,
+        cancel_event: threading.Event,
+        failure_message: str,
+        allowed_root: Path | None = None,
+        delete_source: bool = True,
+    ) -> Path:
+        """Run one FFmpeg pass, replacing ``source`` with ``target``.
+
+        Args:
+            allowed_root: The folder the result must stay inside. Defaults to
+                the source's own folder.
+            delete_source: Whether the source may be removed afterwards. A
+                download may delete its intermediate file; a conversion must
+                never delete the user's own file.
+        """
         self._set_state(job, JobState.PROCESSING)
-        args = self.processor.build_remux_args(
-            self.binaries.ffmpeg_path(), str(produced), str(target)
-        )
+        ensure_within(allowed_root if allowed_root is not None else source.parent, target)
         try:
             result = self.processor.run(
                 args,
                 cancel_event=cancel_event,
-                total_duration=info.duration,
+                total_duration=info_duration,
                 progress=lambda p, s, e: self._emit(
                     job.id,
                     "job.progress",
-                    {
-                        "percent": p,
-                        "speed": s,
-                        "eta": e,
-                        "phase": "processing",
-                    },
+                    {"percent": p, "speed": s, "eta": e, "phase": "processing"},
                 ),
             )
         except VyDrillError:
-            if produced.exists():
-                produced.unlink(missing_ok=True)
+            if delete_source and source.exists():
+                source.unlink(missing_ok=True)
             raise
 
         if not result.ok or not target.exists():
-            if produced.exists():
-                produced.unlink(missing_ok=True)
+            if delete_source and source.exists():
+                source.unlink(missing_ok=True)
             raise MediaProcessError(
-                f"FFmpeg could not convert the file to {requested}.",
+                failure_message,
                 details={"stderr": result.stderr[-800:]},
             )
 
-        produced.unlink(missing_ok=True)
+        if delete_source:
+            source.unlink(missing_ok=True)
         return target
+
+    def _remux(
+        self,
+        job: Job,
+        info: MediaInfo,
+        config: JobConfig,
+        produced: Path,
+        cancel_event: threading.Event,
+        *,
+        destination: Path | None = None,
+        delete_source: bool = True,
+    ) -> Path:
+        """Copy the streams into another container without re-encoding."""
+        requested = (config.container or "").lower().lstrip(".")
+        if not requested or not produced.exists():
+            return produced
+        if produced.suffix.lower().lstrip(".") == requested:
+            return produced
+
+        self._assert_container_compatible(produced, requested)
+
+        target = self._processing_target(produced, requested, destination=destination)
+        args = self.processor.build_remux_args(
+            self.binaries.ffmpeg_path(), str(produced), str(target)
+        )
+        return self._run_ffmpeg(
+            job,
+            args,
+            source=produced,
+            target=target,
+            info_duration=info.duration,
+            cancel_event=cancel_event,
+            failure_message=f"FFmpeg could not copy the streams into a {requested} container.",
+            allowed_root=Path(config.output_dir).expanduser(),
+            delete_source=delete_source,
+        )
+
+    def _transcode(
+        self,
+        job: Job,
+        info: MediaInfo,
+        config: JobConfig,
+        produced: Path,
+        cancel_event: threading.Event,
+        *,
+        destination: Path | None = None,
+        delete_source: bool = True,
+    ) -> Path:
+        """Decode and re-encode into the requested codec and container."""
+        container = (config.container or produced.suffix.lstrip(".")).lower()
+        codec_key = (config.video_codec or "copy").lower()
+
+        if codec_key == "copy" and not any(
+            (config.video_height, config.fps, config.video_bitrate, config.crf)
+        ):
+            # Nothing would actually be re-encoded — a remux is the honest
+            # operation, and it keeps the original quality.
+            return self._remux(
+                job,
+                info,
+                config,
+                produced,
+                cancel_event,
+                destination=destination,
+                delete_source=delete_source,
+            )
+
+        capabilities = self.capabilities
+        encoder = self._resolve_video_encoder(capabilities, codec_key, container)
+        audio_encoder = self._resolve_audio_encoder(capabilities, config.audio_codec)
+
+        target = self._processing_target(
+            produced, container, destination=destination, marker="transcoded"
+        )
+        args = self.processor.build_transcode_args(
+            self.binaries.ffmpeg_path(),
+            str(produced),
+            str(target),
+            video_codec=encoder,
+            video_height=config.video_height,
+            fps=config.fps,
+            video_bitrate=config.video_bitrate,
+            crf=config.crf,
+            preset=config.preset,
+            audio_codec=audio_encoder,
+            audio_bitrate=config.audio_bitrate,
+            extra_args=_container_flags(container),
+        )
+        return self._run_ffmpeg(
+            job,
+            args,
+            source=produced,
+            target=target,
+            info_duration=info.duration,
+            cancel_event=cancel_event,
+            failure_message=(
+                f"FFmpeg could not transcode the media to {codec_key} in a {container} container."
+            ),
+            allowed_root=Path(config.output_dir).expanduser(),
+            delete_source=delete_source,
+        )
+
+    def _extract_audio(
+        self,
+        job: Job,
+        info: MediaInfo,
+        config: JobConfig,
+        produced: Path,
+        cancel_event: threading.Event,
+        *,
+        destination: Path | None = None,
+        delete_source: bool = True,
+    ) -> Path:
+        """Extract the audio stream, re-encoding it when a format is chosen."""
+        audio_format = (config.audio_format or "m4a").lower().lstrip(".")
+        capabilities = self.capabilities
+
+        encoder = resolve_audio_encoder(capabilities, audio_format)
+        if encoder is None:
+            available = sorted(
+                key
+                for key in AUDIO_OUTPUT_FORMATS
+                if resolve_audio_encoder(capabilities, key)
+            )
+            raise UnsupportedCodecError(
+                f"This FFmpeg build cannot produce {audio_format} audio.",
+                details={
+                    "requested": audio_format,
+                    "available": available,
+                    "hint": "Install a different FFmpeg build, or choose another audio format.",
+                },
+            )
+
+        target = self._processing_target(
+            produced, audio_format, destination=destination, marker="audio"
+        )
+        args = self.processor.build_audio_extract_args(
+            self.binaries.ffmpeg_path(),
+            str(produced),
+            str(target),
+            audio_codec=encoder,
+            audio_bitrate=config.audio_bitrate,
+            stream_index=max(0, int(config.audio_stream_index or 0)),
+        )
+        return self._run_ffmpeg(
+            job,
+            args,
+            source=produced,
+            target=target,
+            info_duration=info.duration,
+            cancel_event=cancel_event,
+            failure_message=f"FFmpeg could not extract {audio_format} audio from the media.",
+            allowed_root=Path(config.output_dir).expanduser(),
+            delete_source=delete_source,
+        )
+
+    # -- processing helpers -------------------------------------------------
+
+    def _resolve_video_encoder(
+        self, capabilities: CapabilitySnapshot, codec_key: str, container: str
+    ) -> str:
+        """Return the FFmpeg encoder for a codec key, or explain why there is none."""
+        from ..media.formats import VIDEO_CODECS
+
+        spec = next((c for c in VIDEO_CODECS if c["key"] == codec_key), None)
+        if spec is None:
+            raise UnsupportedCodecError(
+                f"Unknown video codec: {codec_key}",
+                details={"available": [c["key"] for c in VIDEO_CODECS]},
+            )
+        if codec_key == "copy":
+            return "copy"
+
+        encoder = resolve_encoder(capabilities, list(spec["encoders"]))
+        if encoder is None:
+            raise UnsupportedCodecError(
+                f"This FFmpeg build cannot encode {spec['label']}.",
+                details={
+                    "requested": codec_key,
+                    "available": [
+                        c["key"]
+                        for c in VIDEO_CODECS
+                        if c["key"] != "copy" and resolve_encoder(capabilities, list(c["encoders"]))
+                    ],
+                    "hint": (
+                        "Point VyDrill at a different FFmpeg build in Settings, "
+                        "or choose 'Copy' to keep the source streams."
+                    ),
+                },
+            )
+        return encoder
+
+    def _resolve_audio_encoder(
+        self, capabilities: CapabilitySnapshot, codec_key: str | None
+    ) -> str | None:
+        """Return the FFmpeg encoder for an audio codec key."""
+        if not codec_key:
+            return None
+        key = codec_key.lower()
+        if key == "copy":
+            return "copy"
+
+        from ..media.formats import AUDIO_CODECS
+
+        spec = next((c for c in AUDIO_CODECS if c["key"] == key), None)
+        if spec is None:
+            raise UnsupportedCodecError(
+                f"Unknown audio codec: {codec_key}",
+                details={"available": [c["key"] for c in AUDIO_CODECS]},
+            )
+        encoder = resolve_encoder(capabilities, list(spec["encoders"]))
+        if encoder is None:
+            raise UnsupportedCodecError(
+                f"This FFmpeg build cannot encode {spec['label']}.",
+                details={
+                    "requested": key,
+                    "available": [
+                        c["key"]
+                        for c in AUDIO_CODECS
+                        if c["key"] != "copy" and resolve_encoder(capabilities, list(c["encoders"]))
+                    ],
+                },
+            )
+        return encoder
+
+    def _assert_container_compatible(self, produced: Path, container: str) -> None:
+        """Fail early when a stream copy cannot produce the target container."""
+        spec = next((c for c in VIDEO_CONTAINERS if c["key"] == container), None)
+        if spec is None:
+            return
+        try:
+            probe = self.probe.probe(str(produced))
+        except VyDrillError:
+            # If we cannot inspect the file, let FFmpeg decide.
+            return
+
+        allowed_video = set(spec["video_codecs"])
+        allowed_audio = set(spec["audio_codecs"])
+
+        for stream in probe.video_streams:
+            codec = _codec_key(stream.get("codec_name"))
+            if codec and codec not in allowed_video:
+                raise UnsupportedCodecError(
+                    f"A {container} container cannot hold a {codec} video stream "
+                    f"without re-encoding.",
+                    details={
+                        "container": container,
+                        "codec": codec,
+                        "allowed": sorted(allowed_video),
+                        "hint": "Choose a different container, or switch to Transcode.",
+                    },
+                )
+        for stream in probe.audio_streams:
+            codec = _codec_key(stream.get("codec_name"))
+            if codec and codec not in allowed_audio:
+                raise UnsupportedCodecError(
+                    f"A {container} container cannot hold a {codec} audio stream "
+                    f"without re-encoding.",
+                    details={
+                        "container": container,
+                        "codec": codec,
+                        "allowed": sorted(allowed_audio),
+                        "hint": "Choose a different container, or switch to Transcode.",
+                    },
+                )
+
+    # -- local conversion ---------------------------------------------------
+
+    def create_conversion_job(
+        self,
+        source_path: str,
+        config: JobConfig,
+        *,
+        priority: JobPriority = JobPriority.NORMAL,
+        title: str | None = None,
+    ) -> Job:
+        """Create a job that converts a local file with FFmpeg.
+
+        Local files are a separate, explicitly user-selected workflow — they
+        never enter through the remote URL pipeline (architecture §16.2).
+        """
+        path = Path(source_path).expanduser()
+        if not path.is_file():
+            raise VyDrillError(
+                f"The file does not exist: {path}",
+                code="INPUT_INVALID_OUTPUT_PATH",
+            )
+
+        output_dir = Path(config.output_dir).expanduser()
+        if not output_dir.exists():
+            raise VyDrillError(
+                f"The output folder does not exist: {output_dir}",
+                code="INPUT_INVALID_OUTPUT_PATH",
+            )
+
+        config.url = ""
+        config.extra["local_source"] = str(path.resolve())
+        config.extra["conversion"] = True
+
+        job = Job(
+            state=JobState.QUEUED,
+            priority=priority,
+            config=config,
+            title=title or path.stem,
+        )
+        self.jobs.create(job)
+        self._emit(job.id, "job.created", {"title": job.title, "conversion": True})
+        return job
+
+    def _run_conversion(self, job: Job, cancel_event: threading.Event) -> None:
+        """Convert a local file: probe, process, verify and index the result."""
+        assert job.config is not None
+        config = job.config
+        source = Path(str(config.extra.get("local_source") or ""))
+
+        self._ensure_state(job, JobState.DOWNLOADING)
+
+        probe = self.probe.probe(str(source))
+        info = MediaInfo(
+            source_key=source.stem,
+            url=source.as_uri(),
+            title=job.title or source.stem,
+            adapter_key="local",
+            duration=probe.duration,
+            formats=[],
+        )
+
+        output_path = self._resolve_output_path(job, info, config)
+        self._emit(job.id, "job.progress", {"percent": 0.0, "phase": "processing"})
+
+        mode = config.processing_mode
+        if mode == ProcessingMode.AUDIO_EXTRACT:
+            final_path = self._extract_audio(
+                job,
+                info,
+                config,
+                source,
+                cancel_event,
+                destination=output_path,
+                delete_source=False,
+            )
+        elif mode == ProcessingMode.TRANSCODE:
+            final_path = self._transcode(
+                job,
+                info,
+                config,
+                source,
+                cancel_event,
+                destination=output_path,
+                delete_source=False,
+            )
+        else:
+            final_path = self._remux(
+                job,
+                info,
+                config,
+                source,
+                cancel_event,
+                destination=output_path,
+                delete_source=False,
+            )
+
+        if cancel_event.is_set():
+            self._set_state(job, JobState.CANCELLED)
+            return
+
+        self._set_state(job, JobState.VERIFYING)
+        if mode == ProcessingMode.AUDIO_EXTRACT:
+            # Extracting the audio always drops the video track.
+            expect_video, expect_audio = False, True
+        else:
+            # A remux or a transcode mirrors the streams of its source.
+            expect_video = bool(probe.video_streams)
+            expect_audio = bool(probe.audio_streams)
+        try:
+            result = self.verifier.verify(
+                final_path,
+                expect_video=expect_video,
+                expect_audio=expect_audio,
+                expected_duration=probe.duration,
+            )
+        except VyDrillError as exc:
+            self._fail(job, exc)
+            raise
+
+        output = OutputFile(
+            job_id=job.id,
+            path=str(final_path),
+            container=result.format_name,
+            video_codec=result.video_streams[0].get("codec_name")
+            if result.video_streams
+            else None,
+            audio_codec=result.audio_streams[0].get("codec_name")
+            if result.audio_streams
+            else None,
+            size_bytes=result.size_bytes or 0,
+            sha256=self.verifier.sha256(final_path),
+            verified_at=time.time(),
+            partial=False,
+        )
+        self.outputs.create(output)
+        self.library.index(output, info.title)
+
+        self._set_state(job, JobState.COMPLETED)
+        self.jobs.update_progress(job.id, 100.0, None, None)
+        self._emit(job.id, "job.progress", {"percent": 100.0, "phase": "completed"})
+        self._emit(
+            job.id,
+            "job.completed",
+            {
+                "path": str(final_path),
+                "size_bytes": output.size_bytes,
+                "duration": result.duration,
+            },
+        )
 
     # -- control ------------------------------------------------------------
 
@@ -711,8 +1304,13 @@ class JobService:
         with self._lock:
             self.jobs.update_state(job.id, JobState.QUEUED, error_code=None, error_message=None)
             self.jobs.update_progress(job.id, 0.0, None, None)
+        previous = job.state
         job.state = JobState.QUEUED
-        self._emit(job.id, "job.state_changed", {"state": JobState.QUEUED.value})
+        self._emit(
+            job.id,
+            "job.state_changed",
+            {"state": JobState.QUEUED.value, "previous_state": previous.value},
+        )
         return job
 
     def cancel(self, job_id: str) -> bool:
@@ -723,10 +1321,23 @@ class JobService:
         children = self.jobs.list_jobs(parent_job_id=job_id)
         for child in children:
             if child.state.value not in {"COMPLETED", "FAILED", "CANCELLED"}:
+                previous = child.state
                 self.jobs.update_state(child.id, JobState.CANCELLED)
+                child.state = JobState.CANCELLED
+                self._emit(
+                    child.id,
+                    "job.state_changed",
+                    {"state": JobState.CANCELLED.value, "previous_state": previous.value},
+                )
         if job.state.value not in {"COMPLETED", "FAILED", "CANCELLED"}:
+            previous = job.state
             self.jobs.update_state(job.id, JobState.CANCELLED)
-            self._emit(job_id, "job.state_changed", {"state": JobState.CANCELLED.value})
+            job.state = JobState.CANCELLED
+            self._emit(
+                job_id,
+                "job.state_changed",
+                {"state": JobState.CANCELLED.value, "previous_state": previous.value},
+            )
         return True
 
     def pause(self, job_id: str) -> bool:
@@ -736,8 +1347,14 @@ class JobService:
             return False
         if job.state != JobState.DOWNLOADING:
             return False
+        previous = job.state
         self.jobs.update_state(job.id, JobState.PAUSED)
-        self._emit(job_id, "job.state_changed", {"state": JobState.PAUSED.value})
+        job.state = JobState.PAUSED
+        self._emit(
+            job_id,
+            "job.state_changed",
+            {"state": JobState.PAUSED.value, "previous_state": previous.value},
+        )
         return True
 
     def resume(self, job_id: str) -> bool:
@@ -747,20 +1364,106 @@ class JobService:
             return False
         if job.state != JobState.PAUSED:
             return False
+        previous = job.state
         self.jobs.update_state(job.id, JobState.QUEUED)
-        self._emit(job_id, "job.state_changed", {"state": JobState.QUEUED.value})
+        job.state = JobState.QUEUED
+        self._emit(
+            job_id,
+            "job.state_changed",
+            {"state": JobState.QUEUED.value, "previous_state": previous.value},
+        )
         return True
 
 
 # -- helpers ----------------------------------------------------------------
 
 
+#: FFmpeg codec name -> VyDrill codec key.
+_CODEC_KEYS: dict[str, str] = {
+    "h264": "h264",
+    "avc": "h264",
+    "hevc": "hevc",
+    "h265": "hevc",
+    "av1": "av1",
+    "vp9": "vp9",
+    "vp8": "vp8",
+    "mpeg4": "mpeg4",
+    "mpeg2video": "mpeg2",
+    "mpeg1video": "mpeg2",
+    "mjpeg": "mjpeg",
+    "prores": "prores",
+    "flv": "flv",
+    "flv1": "flv",
+    "aac": "aac",
+    "mp3": "mp3",
+    "mp3float": "mp3",
+    "opus": "opus",
+    "vorbis": "vorbis",
+    "flac": "flac",
+    "ac3": "ac3",
+    "eac3": "ac3",
+    "mp2": "mp2",
+    "amr_nb": "amr",
+}
+
+
+class _YtDlpLogger:
+    """Route yt-dlp's own output into VyDrill's structured log.
+
+    yt-dlp prints extraction and download progress to stdout by default. The
+    sidecar protocol reserves stdout for protocol frames, so the downloader
+    must never write there: with this logger installed every yt-dlp message
+    is handed to the engine's JSON log (stderr and the rotating log file)
+    instead.
+    """
+
+    def debug(self, message: str) -> None:
+        """Routine progress output — dropped unless debug logging is on."""
+        logger.debug(message)
+
+    def info(self, message: str) -> None:
+        logger.info(message)
+
+    def warning(self, message: str) -> None:
+        logger.warning(message)
+
+    def error(self, message: str) -> None:
+        logger.error(message)
+
+
+def _codec_key(codec_name: str | None) -> str | None:
+    """Map an FFmpeg codec name onto VyDrill's codec key."""
+    if not codec_name:
+        return None
+    return _CODEC_KEYS.get(codec_name.lower())
+
+
+def _container_flags(container: str) -> list[str]:
+    """Extra FFmpeg flags that improve a specific container."""
+    if container in {"mp4", "m4v", "mov"}:
+        # Move the index to the front so the file starts playing immediately.
+        return ["-movflags", "+faststart"]
+    return []
+
+
 def _find_produced_file(planned: Path) -> Path | None:
-    """Locate the file yt-dlp actually produced for a planned output path."""
+    """Locate the file yt-dlp actually produced for a planned output path.
+
+    The lookup is a literal prefix match, never a glob: a title may contain
+    the glob metacharacters ``[`` and ``]`` ("… [Official Music Video]"),
+    and a glob would silently read them as a character class and find
+    nothing.
+    """
     stem = planned.with_suffix("")
-    candidates = sorted(planned.parent.glob(f"{stem.name}.*"))
+    prefix = f"{stem.name}."
+    try:
+        entries = sorted(planned.parent.iterdir())
+    except OSError:
+        return None
     # Ignore metadata sidecar files.
-    for candidate in candidates:
+    for candidate in entries:
+        if not candidate.name.startswith(prefix):
+            continue
         if candidate.suffix.lower() in {".part", ".ytdl", ".json", ".temp"}:
             continue
         if candidate.is_file() and candidate.stat().st_size > 0:
@@ -780,13 +1483,18 @@ def _rate_bytes(rate: str) -> int | None:
         return None
 
 
-def _as_source_error(exc: Exception, url: str) -> VyDrillError:
-    from ..source_adapters.youtube import _translate_error
+def _as_source_error(exc: Exception) -> VyDrillError:
+    """Map a yt-dlp failure onto VyDrill's error taxonomy.
+
+    The shared translator is used so that every source — YouTube or any other
+    site yt-dlp supports — reports the same error codes.
+    """
+    from ..source_adapters.translate import translate_error
 
     if isinstance(exc, VyDrillError):
         return exc
     if exc.__class__.__name__ == "DownloadError":
-        return _translate_error(exc, url)
+        return translate_error(exc, source_label="The source")
     message = str(exc)
     if "cancelled" in message.lower():
         return MediaProcessError(message, code="MEDIA_PROCESS_CANCELLED")

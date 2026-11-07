@@ -35,6 +35,13 @@ const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 /// Event name used to push engine events to the webview.
 pub const EVENT_NAME: &str = "vydrill://event";
 
+/// The in-flight requests, keyed by request id.
+///
+/// Each entry is the channel that will receive the engine's response for that
+/// request. The reader task completes the channel when the frame arrives.
+type PendingRequests =
+    Arc<Mutex<HashMap<String, oneshot::Sender<Result<Value, SidecarError>>>>>;
+
 /// A request sent to the engine.
 #[derive(Debug, Serialize)]
 struct EngineRequest {
@@ -109,7 +116,7 @@ impl SidecarError {
 /// A handle to the running engine sidecar.
 pub struct Sidecar {
     stdin: AsyncMutex<ChildStdin>,
-    pending: Arc<Mutex<HashMap<String, oneshot::Sender<Result<Value, SidecarError>>>>>,
+    pending: PendingRequests,
     child: AsyncMutex<Option<Child>>,
     counter: AtomicU64,
 }
@@ -147,8 +154,7 @@ impl Sidecar {
             .take()
             .ok_or_else(|| SidecarError::Spawn("The engine stderr pipe was not created.".into()))?;
 
-        let pending: Arc<Mutex<HashMap<String, oneshot::Sender<Result<Value, SidecarError>>>>> =
-            Arc::new(Mutex::new(HashMap::new()));
+        let pending: PendingRequests = Arc::new(Mutex::new(HashMap::new()));
 
         let sidecar = Arc::new(Self {
             stdin: AsyncMutex::new(stdin),
@@ -250,11 +256,7 @@ impl Sidecar {
 }
 
 /// Read engine frames and dispatch responses and events.
-fn spawn_reader(
-    app: AppHandle,
-    stdout: tokio::process::ChildStdout,
-    pending: Arc<Mutex<HashMap<String, oneshot::Sender<Result<Value, SidecarError>>>>>,
-) {
+fn spawn_reader(app: AppHandle, stdout: tokio::process::ChildStdout, pending: PendingRequests) {
     tauri::async_runtime::spawn(async move {
         let mut lines = TokioBufReader::new(stdout).lines();
 
@@ -350,13 +352,15 @@ fn resolve_engine_command() -> (String, Vec<String>, Vec<(String, String)>) {
         return (program, args, envs);
     }
 
-    // Tauri places bundled sidecars next to the executable with a target
-    // triple suffix, e.g. `vydrill-engine-x86_64-unknown-linux-gnu`.
+    // Tauri stages a bundled sidecar next to the application executable using
+    // the plain name; the target-triple suffix used at build time is stripped.
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let candidate = dir.join(sidecar_binary_name());
-            if candidate.is_file() {
-                return (candidate.to_string_lossy().into_owned(), Vec::new(), envs);
+            for name in sidecar_binary_names() {
+                let candidate = dir.join(&name);
+                if candidate.is_file() {
+                    return (candidate.to_string_lossy().into_owned(), Vec::new(), envs);
+                }
             }
         }
     }
@@ -371,8 +375,14 @@ fn resolve_engine_command() -> (String, Vec<String>, Vec<(String, String)>) {
     ("python3".into(), vec!["-m".into(), "vydrill_engine".into()], envs)
 }
 
-/// The platform-specific sidecar file name.
-fn sidecar_binary_name() -> String {
+/// The file names to look for when staging the sidecar next to the executable.
+///
+/// Tauri strips the target triple when it stages a bundled sidecar next to the
+/// application binary, so the deployed name is the plain `vydrill-engine`
+/// (`vydrill-engine.exe` on Windows). The triple-suffixed name — the one the
+/// build script writes into `binaries/` — is accepted as well, so a sidecar
+/// that was placed there by hand is still found.
+fn sidecar_binary_names() -> Vec<String> {
     let stem = "vydrill-engine";
     let triple = if cfg!(target_os = "windows") {
         "x86_64-pc-windows-msvc"
@@ -387,7 +397,12 @@ fn sidecar_binary_name() -> String {
     } else {
         "x86_64-unknown-linux-gnu"
     };
-    format!("{stem}-{triple}{}.exe", if cfg!(target_os = "windows") { "" } else { "" })
+    let extension = if cfg!(target_os = "windows") { ".exe" } else { "" };
+
+    vec![
+        format!("{stem}{extension}"),
+        format!("{stem}-{triple}{extension}"),
+    ]
 }
 
 /// Locate the backend source directory for development runs.
@@ -414,4 +429,59 @@ pub fn read_lines<R: std::io::Read>(reader: R) -> Vec<String> {
         .map_while(Result::ok)
         .filter(|line| !line.trim().is_empty())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sidecar_names_include_the_deployed_plain_name() {
+        let names = sidecar_binary_names();
+        assert_eq!(
+            names.first().map(String::as_str),
+            Some(if cfg!(target_os = "windows") {
+                "vydrill-engine.exe"
+            } else {
+                "vydrill-engine"
+            })
+        );
+    }
+
+    #[test]
+    fn sidecar_names_include_the_target_triple_name() {
+        let names = sidecar_binary_names();
+        let triple_name = names.last().expect("a triple-suffixed name");
+        assert!(triple_name.starts_with("vydrill-engine-"), "{triple_name}");
+        if cfg!(target_os = "windows") {
+            assert!(triple_name.ends_with(".exe"), "{triple_name}");
+        }
+    }
+
+    #[test]
+    fn sidecar_names_are_distinct() {
+        let names = sidecar_binary_names();
+        assert_eq!(names.len(), 2);
+        assert_ne!(names[0], names[1]);
+    }
+
+    #[test]
+    fn error_codes_are_distinct() {
+        let codes = [
+            SidecarError::NotRunning("x".into()).code(),
+            SidecarError::Timeout.code(),
+            SidecarError::Spawn("x".into()).code(),
+            SidecarError::Protocol("x".into()).code(),
+            SidecarError::Engine(json!({})).code(),
+        ];
+        let unique: std::collections::BTreeSet<_> = codes.iter().collect();
+        assert_eq!(unique.len(), codes.len());
+    }
+
+    #[test]
+    fn only_timeouts_are_retryable() {
+        assert!(SidecarError::Timeout.retryable());
+        assert!(!SidecarError::NotRunning("x".into()).retryable());
+        assert!(!SidecarError::Engine(json!({})).retryable());
+    }
 }

@@ -6,7 +6,7 @@
  * Each item keeps its own status so failed items can be retried alone.
  */
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, CheckSquare, Download, ListVideo, Square } from "lucide-react";
 
 import {
@@ -42,7 +42,7 @@ export function Playlist() {
   const [outputDir, setOutputDir] = useState("");
   const [template, setTemplate] = useState("{index}. {title}.{ext}");
 
-  useMemo(() => {
+  useEffect(() => {
     void api.getSettings().then((r) => {
       setSettings(r.settings);
       setOutputDir(r.settings.output_dir);
@@ -103,9 +103,15 @@ export function Playlist() {
         processing_mode: "DIRECT",
         audio_format: null,
         audio_bitrate: null,
+        audio_codec: null,
+        audio_stream_index: 0,
         video_codec: null,
         video_height: null,
         fps: null,
+        video_bitrate: null,
+        crf: null,
+        preset: null,
+        custom_format: null,
         embed_thumbnail: false,
         embed_metadata: settings?.embed_metadata ?? true,
         embed_subtitles: false,

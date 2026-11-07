@@ -23,14 +23,22 @@ node_modules/
 npm-debug.log*
 yarn-error.log*
 pnpm-debug.log*
+# Compiled output must never be committed next to its TypeScript source:
+# the interface is written in TypeScript only, and a stray `.js` file would
+# be collected as a duplicate test by Vitest.
+apps/desktop/frontend/src/**/*.js
+apps/desktop/frontend/src/**/*.jsx
+apps/desktop/frontend/src/**/*.d.ts
+apps/desktop/frontend/src/**/*.js.map
+apps/desktop/frontend/src/**/*.d.ts.map
 
-# --- Rust / Tauri ---
+# --- Rust (retired Tauri host, kept for reference only) ---
 target/
-apps/desktop/src-tauri/gen/
-apps/desktop/src-tauri/binaries/*
-!apps/desktop/src-tauri/binaries/.gitkeep
-apps/desktop/src-tauri/icons/android/
-apps/desktop/src-tauri/icons/ios/
+apps/desktop/legacy/tauri-host/gen/
+apps/desktop/legacy/tauri-host/binaries/*
+!apps/desktop/legacy/tauri-host/binaries/.gitkeep
+apps/desktop/legacy/tauri-host/icons/android/
+apps/desktop/legacy/tauri-host/icons/ios/
 
 # --- FFmpeg ---
 # The extracted source tree is large. Keep the archive and its checksum in
@@ -50,6 +58,11 @@ tools/ffmpeg/binaries/*/bin/
 
 # --- Build output ---
 /apps/desktop/frontend/dist/
+/apps/desktop/shell/vydrill_desktop/static/
+# The distribution artefacts (wheel, source distribution, portable bundle) are
+# release assets, not source: they are built by build/scripts/build_distribution.py
+# and published as release attachments (architecture §10.3, §20.1).
+/dist/
 *.tsbuildinfo
 
 # --- Local data ---

@@ -30,6 +30,9 @@ class AdapterCapabilities:
     supports_thumbnails: bool = True
     supports_metadata_edit: bool = True
     max_concurrent: int = 2
+    #: Routing priority. Higher wins when several adapters match a URL.
+    #: The universal adapter deliberately sits below the site-specific ones.
+    priority: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -44,6 +47,7 @@ class AdapterCapabilities:
             "supports_thumbnails": self.supports_thumbnails,
             "supports_metadata_edit": self.supports_metadata_edit,
             "max_concurrent": self.max_concurrent,
+            "priority": self.priority,
         }
 
 
@@ -70,6 +74,20 @@ class SourceAdapter(ABC):
     ) -> PlaylistInfo:
         """Fetch playlist metadata and its ordered entries."""
 
+    def discover_any(
+        self, url: str, *, cancel_event: threading.Event | None = None
+    ) -> MediaInfo | PlaylistInfo:
+        """Return either a single item or a playlist for ``url``.
+
+        Adapters that can tell the two apart from the URL shape override this
+        for a single round trip. The default implementation routes on
+        :meth:`is_playlist_url` and therefore performs two extractions when the
+        guess turns out to be wrong.
+        """
+        if self.is_playlist_url(url):
+            return self.discover_playlist(url, cancel_event=cancel_event)
+        return self.discover(url, cancel_event=cancel_event)
+
     def download_options(self, info: MediaInfo, config: Any) -> dict[str, Any]:
         """Build adapter-specific download options for yt-dlp style engines.
 
@@ -80,3 +98,12 @@ class SourceAdapter(ABC):
     def validate(self, url: str) -> tuple[bool, str | None]:
         """Return ``(ok, reason)`` for a URL without performing network I/O."""
         return True, None
+
+    def is_playlist_url(self, url: str) -> bool:
+        """Whether the URL denotes a playlist rather than a single item.
+
+        Adapters that support playlists override this so the discovery service
+        can route the URL without extracting anything. The default is
+        ``False``, which means "a single item".
+        """
+        return False

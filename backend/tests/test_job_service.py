@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from vydrill_engine.application.job_service import _find_produced_file
 from vydrill_engine.domain.jobs import JobState
 from vydrill_engine.domain.models import (
     JobConfig,
@@ -98,6 +99,19 @@ class FakeAdapter(SourceAdapter):
         )
 
 
+class DownloadRecorder(list):
+    """Records the calls made by the stubbed download and verifier.
+
+    The recorder *is* the list of downloaded job ids, so the existing
+    assertions keep working; ``verify_calls`` holds the keyword arguments
+    every verification was made with.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.verify_calls: list[dict[str, Any]] = []
+
+
 @pytest.fixture()
 def fake_adapter(app):
     """Replace the registered YouTube adapter with an offline fake."""
@@ -109,7 +123,7 @@ def fake_adapter(app):
 @pytest.fixture()
 def patched_download(app, monkeypatch):
     """Stub out the network download and the probe of the produced file."""
-    calls: list[str] = []
+    calls = DownloadRecorder()
 
     def fake_download(adapter, info, config, output_path, job, cancel_event):
         calls.append(job.id)
@@ -121,7 +135,22 @@ def patched_download(app, monkeypatch):
     def fake_post_process(job, info, config, output_path, cancel_event):
         return Path(output_path)
 
-    def fake_verify(path, *, expect_video=True, expect_audio=True, expected_duration=None):
+    def fake_verify(
+        path,
+        *,
+        expect_video=True,
+        expect_audio=True,
+        expect_media=True,
+        expected_duration=None,
+    ):
+        calls.verify_calls.append(
+            {
+                "path": str(path),
+                "expect_video": expect_video,
+                "expect_audio": expect_audio,
+                "expect_media": expect_media,
+            }
+        )
         target = Path(path)
         return MediaProbe(
             path=str(target),
@@ -139,15 +168,14 @@ def patched_download(app, monkeypatch):
 
 
 def _config(output_dir: Path, url: str = VIDEO_URL, **kwargs: Any) -> JobConfig:
-    return JobConfig(
-        url=url,
-        output_dir=str(output_dir),
-        container="mp4",
-        processing_mode=ProcessingMode.MERGE,
-        video_format_id="v1",
-        audio_format_id="a1",
-        **kwargs,
-    )
+    defaults: dict[str, Any] = {
+        "container": "mp4",
+        "processing_mode": ProcessingMode.MERGE,
+        "video_format_id": "v1",
+        "audio_format_id": "a1",
+    }
+    defaults.update(kwargs)
+    return JobConfig(url=url, output_dir=str(output_dir), **defaults)
 
 
 def _states(app, job_id: str) -> list[str]:
@@ -198,6 +226,192 @@ def test_failed_download_moves_job_to_failed(app, fake_adapter, monkeypatch, tmp
     stored = app.job_repo.get(job.id)
     assert stored.state == JobState.FAILED
     assert stored.error_code == "INTERNAL_ERROR"
+
+
+# -- output verification expectations -----------------------------------------
+
+
+def _verification(patched_download: DownloadRecorder) -> dict[str, Any]:
+    """Return the expectations of the single verification that was made."""
+    assert len(patched_download.verify_calls) == 1
+    return patched_download.verify_calls[0]
+
+
+def test_merged_selection_expects_video_and_audio(
+    app, fake_adapter, patched_download, tmp_path
+):
+    """A video stream merged with an audio stream carries both."""
+    job = app.jobs.create_job(_config(tmp_path))
+    app.jobs.execute(job.id, threading.Event())
+
+    call = _verification(patched_download)
+    assert call["expect_video"] is True
+    assert call["expect_audio"] is True
+    assert app.job_repo.get(job.id).state == JobState.COMPLETED
+
+
+def test_audio_only_selection_is_not_rejected_for_missing_video(
+    app, fake_adapter, patched_download, tmp_path
+):
+    """Picking an audio-only stream must not demand a video track."""
+    config = _config(tmp_path, video_format_id=None, audio_format_id="a1")
+    job = app.jobs.create_job(config)
+    app.jobs.execute(job.id, threading.Event())
+
+    call = _verification(patched_download)
+    assert call["expect_video"] is False
+    assert call["expect_audio"] is True
+    assert app.job_repo.get(job.id).state == JobState.COMPLETED
+
+
+def test_video_only_selection_is_not_rejected_for_missing_audio(
+    app, fake_adapter, patched_download, tmp_path
+):
+    """Picking a video-only stream must not demand an audio track."""
+    config = _config(tmp_path, video_format_id="v1", audio_format_id=None)
+    job = app.jobs.create_job(config)
+    app.jobs.execute(job.id, threading.Event())
+
+    call = _verification(patched_download)
+    assert call["expect_video"] is True
+    assert call["expect_audio"] is False
+    assert app.job_repo.get(job.id).state == JobState.COMPLETED
+
+
+def test_custom_format_selector_leaves_the_streams_open(
+    app, fake_adapter, patched_download, tmp_path
+):
+    """A raw selector may resolve to audio-only, video-only or a merge."""
+    config = _config(
+        tmp_path,
+        video_format_id=None,
+        audio_format_id=None,
+        custom_format="bestaudio[ext=m4a]/bestaudio",
+    )
+    job = app.jobs.create_job(config)
+    app.jobs.execute(job.id, threading.Event())
+
+    call = _verification(patched_download)
+    assert call["expect_video"] is False
+    assert call["expect_audio"] is False
+    assert app.job_repo.get(job.id).state == JobState.COMPLETED
+
+
+def test_default_selection_expects_video_and_audio(
+    app, fake_adapter, patched_download, tmp_path
+):
+    """Without an explicit selection the default merges both streams."""
+    config = _config(tmp_path, video_format_id=None, audio_format_id=None)
+    job = app.jobs.create_job(config)
+    app.jobs.execute(job.id, threading.Event())
+
+    call = _verification(patched_download)
+    assert call["expect_video"] is True
+    assert call["expect_audio"] is True
+
+
+def test_audio_extract_mode_expects_audio_only(
+    app, fake_adapter, patched_download, tmp_path
+):
+    """Extracting the audio always produces a file without a video track."""
+    config = _config(
+        tmp_path,
+        processing_mode=ProcessingMode.AUDIO_EXTRACT,
+        audio_format="m4a",
+    )
+    job = app.jobs.create_job(config)
+    app.jobs.execute(job.id, threading.Event())
+
+    call = _verification(patched_download)
+    assert call["expect_video"] is False
+    assert call["expect_audio"] is True
+    assert app.job_repo.get(job.id).state == JobState.COMPLETED
+
+
+def test_audio_only_playlist_children_complete(
+    app, fake_adapter, patched_download, tmp_path
+):
+    """An audio-only playlist download must complete for parent and children."""
+    playlist = app.discovery.discover_playlist(PLAYLIST_URL)
+    config = _config(
+        tmp_path,
+        PLAYLIST_URL,
+        video_format_id=None,
+        audio_format_id=None,
+        custom_format="bestaudio[ext=m4a]/bestaudio",
+    )
+    parent, children = app.jobs.create_playlist_jobs(playlist, config, [])
+    app.jobs.execute(parent.id, threading.Event())
+
+    assert app.job_repo.get(parent.id).state == JobState.COMPLETED
+    for child in children:
+        assert app.job_repo.get(child.id).state == JobState.COMPLETED
+    assert len(patched_download.verify_calls) == len(children)
+    for call in patched_download.verify_calls:
+        assert call["expect_video"] is False
+        assert call["expect_audio"] is False
+
+
+# -- locating the produced file ----------------------------------------------
+
+
+def test_produced_file_is_found_when_the_title_contains_brackets(tmp_path) -> None:
+    """A title with glob metacharacters must still resolve to its file.
+
+    ``[`` and ``]`` are legal in a filename but are glob character classes,
+    so the lookup must compare literal names instead of using a pattern.
+    """
+    planned = tmp_path / "Song [Official Music Video].m4a"
+    planned.write_bytes(b"audio")
+
+    assert _find_produced_file(planned) == planned
+
+
+def test_produced_file_accepts_a_different_extension(tmp_path) -> None:
+    planned = tmp_path / "Clip.mp4"
+    produced = tmp_path / "Clip.webm"
+    produced.write_bytes(b"video")
+
+    assert _find_produced_file(planned) == produced
+
+
+def test_produced_file_ignores_sidecar_files(tmp_path) -> None:
+    planned = tmp_path / "Clip.mp4"
+    (tmp_path / "Clip.part").write_bytes(b"partial")
+    (tmp_path / "Clip.json").write_bytes(b"{}")
+
+    assert _find_produced_file(planned) is None
+
+
+def test_produced_file_is_none_when_nothing_was_written(tmp_path) -> None:
+    assert _find_produced_file(tmp_path / "Missing.mp4") is None
+
+
+def test_a_failed_job_is_not_failed_twice(
+    app, fake_adapter, patched_download, monkeypatch, tmp_path
+):
+    """A failure reported twice must not mask the original error.
+
+    The step that fails moves the job to FAILED, and the executor reports
+    the same failure once more. The second report must not attempt an
+    illegal ``FAILED -> FAILED`` transition, which used to replace the real
+    error with ``InvalidTransitionError``.
+    """
+    from vydrill_engine.domain.errors import OutputVerificationError
+
+    def boom(*args: Any, **kwargs: Any) -> None:
+        raise OutputVerificationError("Output has no media stream: clip.m4a")
+
+    monkeypatch.setattr(app.jobs.verifier, "verify", boom)
+    job = app.jobs.create_job(_config(tmp_path))
+
+    with pytest.raises(OutputVerificationError):
+        app.jobs.execute(job.id, threading.Event())
+
+    stored = app.job_repo.get(job.id)
+    assert stored.state == JobState.FAILED
+    assert stored.error_code == "MEDIA_OUTPUT_VERIFICATION_FAILED"
+    assert "no media stream" in (stored.error_message or "")
 
 
 # -- playlists --------------------------------------------------------------
@@ -270,3 +484,32 @@ def test_playlist_uses_index_in_filename(app, fake_adapter, patched_download, tm
 
     produced = sorted(p.name for p in tmp_path.glob("*.mp4"))
     assert produced == ["01 - Item 1.mp4", "02 - Item 2.mp4", "03 - Item 3.mp4"]
+
+
+def test_playlist_selection_by_source_key(app, fake_adapter, tmp_path):
+    """Only the selected items become child jobs."""
+    playlist = app.discovery.discover_playlist(PLAYLIST_URL)
+    _, children = app.jobs.create_playlist_jobs(
+        playlist, _config(tmp_path, PLAYLIST_URL), ["item-2"]
+    )
+    assert [child.source_key for child in children] == ["item-2"]
+
+
+def test_playlist_selection_by_url(app, fake_adapter, tmp_path):
+    """Items may also be named by their URL."""
+    playlist = app.discovery.discover_playlist(PLAYLIST_URL)
+    _, children = app.jobs.create_playlist_jobs(
+        playlist,
+        _config(tmp_path, PLAYLIST_URL),
+        ["https://example.test/watch/item-3"],
+    )
+    assert [child.source_key for child in children] == ["item-3"]
+
+
+def test_playlist_selection_ignores_unknown_names(app, fake_adapter, tmp_path):
+    """An unknown selection must not silently queue the whole playlist."""
+    playlist = app.discovery.discover_playlist(PLAYLIST_URL)
+    _, children = app.jobs.create_playlist_jobs(
+        playlist, _config(tmp_path, PLAYLIST_URL), ["does-not-exist"]
+    )
+    assert children == []

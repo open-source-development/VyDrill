@@ -257,6 +257,17 @@ const SCREEN_TITLES: Record<ScreenId, { title: string; subtitle: string }> = {
 
 function ScreenHeader({ screen, status }: { screen: ScreenId; status: AppStatus | null }) {
   const meta = SCREEN_TITLES[screen];
+
+  const openOutputFolder = async () => {
+    const folder = status?.paths.downloads;
+    if (!folder) return;
+    try {
+      await api.reveal(folder);
+    } catch (error) {
+      console.error("Could not open the output folder", error);
+    }
+  };
+
   return (
     <header className="flex shrink-0 items-center justify-between gap-4 border-b border-border bg-surface px-6 py-3.5">
       <div className="min-w-0">
@@ -268,7 +279,13 @@ function ScreenHeader({ screen, status }: { screen: ScreenId; status: AppStatus 
           <Badge tone="warning">Browser preview</Badge>
         ) : null}
         {status ? <Badge tone="neutral">v{status.version}</Badge> : null}
-        <Button variant="ghost" size="icon" title="Open output folder">
+        <Button
+          variant="ghost"
+          size="icon"
+          title="Open output folder"
+          aria-label="Open output folder"
+          onClick={() => void openOutputFolder()}
+        >
           <FolderOpen className="size-4" aria-hidden />
         </Button>
       </div>

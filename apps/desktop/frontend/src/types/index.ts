@@ -114,9 +114,15 @@ export interface JobConfig {
   processing_mode: ProcessingMode;
   audio_format: string | null;
   audio_bitrate: string | null;
+  audio_codec: string | null;
+  audio_stream_index: number;
   video_codec: string | null;
   video_height: number | null;
   fps: number | null;
+  video_bitrate: string | null;
+  crf: number | null;
+  preset: string | null;
+  custom_format: string | null;
   embed_thumbnail: boolean;
   embed_metadata: boolean;
   embed_subtitles: boolean;
@@ -201,6 +207,37 @@ export interface AdapterCapabilities {
   supports_thumbnails: boolean;
   supports_metadata_edit: boolean;
   max_concurrent: number;
+  priority?: number;
+}
+
+/** A video container the installed FFmpeg can actually write. */
+export interface VideoContainerSpec {
+  key: string;
+  label: string;
+  muxer: string;
+  muxers: string[];
+  video_codecs: string[];
+  audio_codecs: string[];
+  note: string;
+}
+
+/** A video codec the installed FFmpeg can actually encode. */
+export interface VideoCodecSpec {
+  key: string;
+  label: string;
+  encoders: string[];
+  encoder?: string;
+  license: string;
+  note: string;
+}
+
+/** An audio codec the installed FFmpeg can actually encode. */
+export interface AudioCodecSpec {
+  key: string;
+  label: string;
+  encoders: string[];
+  encoder?: string;
+  license: string;
 }
 
 export interface Profile {
@@ -225,6 +262,14 @@ export interface BinaryStatus {
   path: string | null;
   version: string | null;
   source: "bundled" | "path" | "user" | "missing";
+  error: string | null;
+}
+
+export interface JsRuntimeStatus {
+  available: boolean;
+  name: string | null;
+  path: string | null;
+  version: string | null;
   error: string | null;
 }
 
@@ -255,6 +300,7 @@ export interface AppStatus {
     target: string;
     binaries: BinaryStatus[];
   };
+  javascript: JsRuntimeStatus;
   capabilities: {
     available: boolean;
     version: string | null;
@@ -290,6 +336,7 @@ export interface Settings {
   bandwidth_limit: string | null;
   user_ffmpeg_path: string | null;
   user_ffprobe_path: string | null;
+  user_javascript_path: string | null;
   proxy: string | null;
   cookies_from_browser: string | null;
   embed_metadata: boolean;

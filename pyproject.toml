@@ -1,0 +1,126 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vydrill"
+version = "1.0.0"
+description = "VyDrill — From Stream to Storage. A cross-platform desktop media acquisition and processing app."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "VyDrill Contributors" }]
+keywords = ["media", "downloader", "ffmpeg", "desktop", "yt-dlp"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: X11 Applications :: Qt",
+    "Environment :: MacOS X",
+    "Environment :: Win32 (MS Windows)",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Multimedia :: Video",
+]
+
+# Every dependency is a pure-Python wheel that ships for Windows, macOS and
+# Linux. There is no per-operating-system build and no native compiler step.
+dependencies = [
+    "yt-dlp>=2025.1.15",
+    # The JavaScript challenge solver that yt-dlp needs to unlock the formats
+    # of sites such as YouTube. Small, pure Python, and ships with the app.
+    "yt-dlp-ejs>=0.8.0",
+    "pywebview>=5.0",
+]
+
+[project.optional-dependencies]
+# FFmpeg/FFprobe provisioning. `static-ffmpeg` is one pure-Python wheel that
+# selects the right binary for the operating system it runs on.
+ffmpeg = [
+    "static-ffmpeg>=2.5",
+]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.23.0",
+    "ruff>=0.4.0",
+    "mypy>=1.10.0",
+    "build>=1.2",
+]
+
+[project.urls]
+Homepage = "https://github.com/vydrill/vydrill"
+Documentation = "https://github.com/vydrill/vydrill/tree/main/docs"
+
+[project.scripts]
+vydrill = "vydrill_desktop.app:run"
+vydrill-engine = "vydrill_engine.ipc.server:main"
+
+[tool.setuptools]
+include-package-data = true
+
+[tool.setuptools.package-dir]
+vydrill_engine = "backend/vydrill_engine"
+"vydrill_engine.application" = "backend/vydrill_engine/application"
+"vydrill_engine.diagnostics" = "backend/vydrill_engine/diagnostics"
+"vydrill_engine.domain" = "backend/vydrill_engine/domain"
+"vydrill_engine.download" = "backend/vydrill_engine/download"
+"vydrill_engine.ipc" = "backend/vydrill_engine/ipc"
+"vydrill_engine.media" = "backend/vydrill_engine/media"
+"vydrill_engine.persistence" = "backend/vydrill_engine/persistence"
+"vydrill_engine.platform" = "backend/vydrill_engine/platform"
+"vydrill_engine.source_adapters" = "backend/vydrill_engine/source_adapters"
+vydrill_desktop = "apps/desktop/shell/vydrill_desktop"
+
+[tool.setuptools.package-data]
+vydrill_desktop = ["static/**/*", "static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["backend/tests", "apps/desktop/shell/tests"]
+python_files = ["test_*.py"]
+addopts = "-q --strict-markers"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "network: test requires live network access",
+    "slow: long-running test",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["backend", "apps/desktop/shell"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "UP", "B", "C4", "SIM", "RUF", "BLE", "ARG", "PTH"]
+# BLE001: broad `except Exception` is deliberate in the worker pool, the IPC
+# server and adapter routing, where a single failure must not kill the
+# process. Each such site carries a comment explaining why.
+ignore = ["E501", "BLE001"]
+
+[tool.ruff.lint.per-file-ignores]
+# The IPC handlers share one uniform signature, so not every handler reads
+# the request payload.
+"backend/vydrill_engine/ipc/server.py" = ["ARG002"]
+# The adapter base class defines the contract that concrete adapters implement.
+"backend/vydrill_engine/source_adapters/base.py" = ["ARG002"]
+# yt-dlp's hook and error signatures are fixed by yt-dlp itself.
+"backend/vydrill_engine/source_adapters/youtube.py" = ["ARG001", "ARG004"]
+"backend/vydrill_engine/source_adapters/ytdlp.py" = ["ARG001", "ARG004"]
+# Service methods keep a uniform signature for future use and for the
+# interface they implement.
+"backend/vydrill_engine/application/job_service.py" = ["ARG002"]
+# The captured stderr is read from the process pipes, not from the tuple.
+"backend/vydrill_engine/media/process.py" = ["RUF059"]
+# The bridge handler implements the BaseHTTPRequestHandler contract.
+"apps/desktop/shell/vydrill_desktop/bridge.py" = ["N802"]
+# Test doubles implement the adapter contract, so they keep its signature.
+"backend/tests/*" = ["ARG001", "ARG002", "B017", "RUF059"]
+"apps/desktop/shell/tests/*" = ["ARG001", "ARG002", "B017", "RUF059"]
+
+[tool.mypy]
+python_version = "3.11"
+warn_unused_configs = true
+disallow_untyped_defs = true
+ignore_missing_imports = true
+files = ["backend/vydrill_engine", "apps/desktop/shell/vydrill_desktop"]
