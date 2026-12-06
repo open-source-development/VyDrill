@@ -195,6 +195,45 @@ class MediaInfo:
 
 
 @dataclass(slots=True)
+class SourceSearchResult:
+    """One candidate returned by a source search.
+
+    Search results are discovery hints, not discovered media. They carry no
+    format inventory and their addresses may expire, so the selected result
+    is discovered again before it is played or saved.
+    """
+
+    source_key: str
+    title: str
+    url: str
+    adapter_key: str = "generic"
+    creator: str | None = None
+    description: str | None = None
+    duration: float | None = None
+    thumbnail: str | None = None
+    upload_date: str | None = None
+    view_count: int | None = None
+    available: bool = True
+    live_status: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "source_key": self.source_key,
+            "title": self.title,
+            "url": self.url,
+            "adapter_key": self.adapter_key,
+            "creator": self.creator,
+            "description": self.description,
+            "duration": self.duration,
+            "thumbnail": self.thumbnail,
+            "upload_date": self.upload_date,
+            "view_count": self.view_count,
+            "available": self.available,
+            "live_status": self.live_status,
+        }
+
+
+@dataclass(slots=True)
 class PlaylistEntry:
     """One item within a discovered playlist (architecture §12.4)."""
 
@@ -262,6 +301,12 @@ class JobConfig:
     audio_format: str | None = None
     audio_bitrate: str | None = None
     audio_codec: str | None = None
+    #: The audio enhancement to apply while the audio is written.
+    #:
+    #: ``None`` writes the audio as it is. ``"normalise"`` levels the loudness
+    #: to the EBU R128 target, so a quiet recording and a loud one end up at
+    #: the same volume.
+    audio_enhance: str | None = None
     audio_stream_index: int = 0
     video_codec: str | None = None
     video_height: int | None = None
@@ -295,6 +340,7 @@ class JobConfig:
             "audio_format": self.audio_format,
             "audio_bitrate": self.audio_bitrate,
             "audio_codec": self.audio_codec,
+            "audio_enhance": self.audio_enhance,
             "audio_stream_index": self.audio_stream_index,
             "video_codec": self.video_codec,
             "video_height": self.video_height,

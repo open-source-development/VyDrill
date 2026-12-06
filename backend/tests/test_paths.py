@@ -9,13 +9,16 @@ profile — so the rules are pinned down here.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
 
+from vydrill_engine.platform import paths
 from vydrill_engine.platform.paths import (
     CONFIG_ROOT_ENV,
     DATA_ROOT_ENV,
+    default_download_dir,
     detect_arch,
     detect_platform,
     portable_mode,
@@ -30,6 +33,9 @@ def _clean_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(DATA_ROOT_ENV, raising=False)
     monkeypatch.delenv(CONFIG_ROOT_ENV, raising=False)
     monkeypatch.delenv("VYDRILL_PORTABLE", raising=False)
+    monkeypatch.delenv("P4A_BOOTSTRAP", raising=False)
+    monkeypatch.delenv("ANDROID_APP_PATH", raising=False)
+    monkeypatch.delenv("VYDRILL_DOWNLOAD_DIR", raising=False)
 
 
 def test_explicit_arguments_win_over_everything(tmp_path: Path) -> None:
@@ -141,7 +147,73 @@ def test_portable_mode_reads_several_spellings() -> None:
 
 
 def test_platform_detection_is_coarse_and_stable() -> None:
-    """The platform key is one of the three supported families."""
-    assert detect_platform() in {"windows", "macos", "linux"}
-    assert detect_arch() in {"x86_64", "arm64"} or detect_arch() != ""
+    """The platform key is one of the supported operating-system families."""
+    assert detect_platform() in {"windows", "macos", "linux", "android"}
+    assert detect_arch() in {"x86_64", "i386", "arm64"} or detect_arch() != ""
     assert target_triple() == f"{detect_platform()}-{detect_arch()}"
+
+
+def test_the_architecture_describes_the_process_not_the_kernel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A 32-bit build on a 64-bit kernel must not claim to be 64-bit.
+
+    ``os.uname().machine`` reports the kernel, not the process.  The 32-bit
+    installers run on 64-bit kernels all the time, and a wrong answer made
+    the engine look for bundled binaries in a folder that does not exist in
+    the 32-bit bundle.
+    """
+    real_maxsize = sys.maxsize
+    monkeypatch.setattr(paths.sys, "maxsize", 2**31 - 1, raising=False)
+    monkeypatch.setattr(
+        paths.os, "uname", lambda: type("U", (), {"machine": "x86_64"})(), raising=False
+    )
+    assert detect_arch() == "i386"
+
+    monkeypatch.setattr(paths.sys, "maxsize", real_maxsize, raising=False)
+    assert detect_arch() == "x86_64"
+
+
+# -- the downloads folder -----------------------------------------------------
+
+
+def test_the_downloads_folder_is_the_one_the_system_keeps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person should not have to name a destination before every download.
+
+    The folder the operating system already keeps its downloads in is the
+    obvious one, and it is inside the user's own home.
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: home))
+
+    folder = default_download_dir()
+
+    assert folder.is_absolute()
+    assert folder.name == "Downloads"
+    assert home in folder.parents or folder.parent == home
+
+
+def test_the_downloads_folder_follows_the_xdg_user_dirs_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On Linux the folder can be moved, and the XDG file says where to."""
+    home = tmp_path / "home"
+    config = home / ".config"
+    config.mkdir(parents=True)
+    (config / "user-dirs.dirs").write_text(
+        'XDG_DOWNLOAD_DIR="$HOME/Videos"\n', encoding="utf-8"
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(Path, "home", classmethod(lambda _cls: home))
+
+    folder = default_download_dir()
+
+    # Only the Linux layout reads that file, so the assertion is limited to
+    # the platform that has one.
+    if detect_platform() == "linux":
+        assert folder == home / "Videos"

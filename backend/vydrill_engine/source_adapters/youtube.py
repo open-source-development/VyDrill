@@ -13,13 +13,15 @@ worked around.
 
 from __future__ import annotations
 
-from urllib.parse import parse_qs, urlsplit
+import threading
+from typing import Any
+from urllib.parse import parse_qs, quote, urlsplit
 
 from ..domain.errors import SourceError
-from ..domain.models import MediaInfo
+from ..domain.models import MediaInfo, SourceSearchResult
 from .base import AdapterCapabilities
 from .translate import translate_error
-from .ytdlp import YtDlpAdapter
+from .ytdlp import JsFailureKind, YtDlpAdapter, classify_js_failure
 
 #: Hosts handled by this adapter.
 YOUTUBE_HOSTS = {
@@ -74,6 +76,126 @@ class YouTubeAdapter(YtDlpAdapter):
             max_concurrent=2,
             priority=100,
         )
+
+    # -- search -------------------------------------------------------------
+
+    def search(
+        self,
+        query: str,
+        *,
+        limit: int = 10,
+        cancel_event: threading.Event | None = None,
+    ) -> list[SourceSearchResult]:
+        """Search YouTube through yt-dlp's flat search extraction.
+
+        The search result carries enough metadata to choose an item, but no
+        format inventory. The chosen item is discovered again before it is
+        played, because search metadata and stream addresses may expire.
+        """
+        try:
+            raw = self._extract(
+                f"ytsearch{limit}:{query}",
+                noplaylist=False,
+                extract_flat=True,
+                playlistend=limit,
+                cancel_event=cancel_event,
+                use_js_runtime=False,
+            )
+        except Exception as exc:
+            if classify_js_failure(exc) is not JsFailureKind.JS_CHALLENGE:
+                raise
+            # A flat search normally needs no JavaScript runtime. Retry once
+            # only when the source withheld the results behind a genuine
+            # challenge; access restrictions are never bypassed here.
+            raw = self._extract(
+                f"ytsearch{limit}:{query}",
+                noplaylist=False,
+                extract_flat=True,
+                playlistend=limit,
+                cancel_event=cancel_event,
+            )
+
+        results: list[SourceSearchResult] = []
+        seen: set[str] = set()
+        for entry in raw.get("entries") or []:
+            if not isinstance(entry, dict):
+                continue
+            result = self._build_search_result(entry)
+            if result is None:
+                continue
+            identity = result.source_key or result.url
+            if identity in seen:
+                continue
+            seen.add(identity)
+            results.append(result)
+            if len(results) >= limit:
+                break
+        return results
+
+    def _build_search_result(self, entry: dict[str, Any]) -> SourceSearchResult | None:
+        """Normalize one flat yt-dlp search entry."""
+        video_id = self._search_video_id(entry)
+        if not video_id:
+            return None
+
+        duration = entry.get("duration")
+        if duration is not None:
+            try:
+                duration = float(duration)
+            except (TypeError, ValueError):
+                duration = None
+
+        view_count = entry.get("view_count")
+        if view_count is not None:
+            try:
+                view_count = int(view_count)
+            except (TypeError, ValueError):
+                view_count = None
+
+        availability = entry.get("availability")
+        available = availability in (None, "public", "unlisted", "premiered")
+        description = entry.get("description")
+        if description is not None:
+            description = str(description).strip() or None
+
+        thumbnail = entry.get("thumbnail") or (
+            f"https://i.ytimg.com/vi/{quote(video_id, safe='')}/hqdefault.jpg"
+        )
+
+        return SourceSearchResult(
+            source_key=video_id,
+            title=str(entry.get("title") or "Untitled video").strip() or "Untitled video",
+            url=f"https://www.youtube.com/watch?v={quote(video_id, safe='')}",
+            adapter_key=self.capabilities.key,
+            creator=entry.get("channel") or entry.get("uploader") or entry.get("creator"),
+            description=description,
+            duration=duration,
+            thumbnail=thumbnail,
+            upload_date=entry.get("upload_date"),
+            view_count=view_count,
+            available=available,
+            live_status=entry.get("live_status"),
+        )
+
+    @staticmethod
+    def _search_video_id(entry: dict[str, Any]) -> str:
+        """Return the YouTube video identifier carried by a search entry."""
+        video_id = str(entry.get("id") or "").strip()
+        if video_id:
+            return video_id
+
+        for key in ("webpage_url", "original_url", "url"):
+            value = str(entry.get(key) or "").strip()
+            if not value:
+                continue
+            try:
+                query = parse_qs(urlsplit(value).query)
+            except ValueError:
+                continue
+            candidates = query.get("v") or query.get("video_id")
+            if candidates and candidates[0]:
+                return str(candidates[0]).strip()
+        return ""
 
     # -- matching -----------------------------------------------------------
 
@@ -140,6 +262,22 @@ class YouTubeAdapter(YtDlpAdapter):
 
         return False
 
+    def playlist_entry_url(self, entry: dict[str, Any]) -> str:
+        """Return the URL one item of a playlist can be opened with.
+
+        YouTube reports the bare video ID of an item, not its URL — the list
+        is extracted flat, so the page URL is never handed out. The watch URL
+        is built from the ID instead, so every item of the list can be opened
+        again: played, downloaded, or moved on to.
+        """
+        url = super().playlist_entry_url(entry)
+        if url.startswith(("http://", "https://")):
+            return url
+        video_id = str(entry.get("id") or entry.get("url") or "").strip()
+        if not video_id:
+            return url
+        return f"https://www.youtube.com/watch?v={video_id}"
+
 
 def _translate_error(exc: Exception, url: str = "") -> SourceError:
     """Map a yt-dlp error onto VyDrill's error taxonomy (legacy helper).
@@ -150,4 +288,4 @@ def _translate_error(exc: Exception, url: str = "") -> SourceError:
     return translate_error(exc, source_label="YouTube")
 
 
-__all__ = ["MediaInfo", "YouTubeAdapter"]
+__all__ = ["MediaInfo", "SourceSearchResult", "YouTubeAdapter"]

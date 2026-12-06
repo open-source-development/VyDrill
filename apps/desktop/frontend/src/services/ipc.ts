@@ -2,21 +2,19 @@
  * Typed client for the VyDrill engine.
  *
  * The frontend never talks to the engine directly. It sends allowlisted
- * commands to the **desktop bridge** — a loopback-only HTTP service that the
+ * commands to the **local bridge** — a loopback-only HTTP service that the
  * Python shell runs next to the user interface — and receives job events over
  * a server-sent-event stream.
  *
- * Three transports are supported:
- *
- * * `bridge` — the real desktop application (the bridge answers `/api/v1/health`).
- * * `mock`   — the interface running in a plain browser during development.
- *
- * The command names and payload shapes are identical in every transport, so
- * the screens never need to know which one is in use.
+ * The native window and a normal browser on this machine load this exact
+ * production bundle and use the same engine. There is no mock backend, hosted
+ * service or separate browser implementation: if the local bridge is not
+ * responding, the application reports that shared service as unavailable.
  */
 
 import type {
   AppStatus,
+  DeleteResult,
   Job,
   JobConfig,
   JobEvent,
@@ -29,6 +27,10 @@ import type {
   Profile,
   ProtocolError,
   Settings,
+  SourceSearchResult,
+  StreamSession,
+  UpdaterStatus,
+  UpdateResult,
   ValidationResult,
   AudioFormatSpec,
   AdapterCapabilities,
@@ -43,6 +45,7 @@ export type Command =
   | "app.get_status"
   | "source.validate_url"
   | "source.list"
+  | "source.search"
   | "source.discover"
   | "job.create"
   | "job.list"
@@ -51,27 +54,43 @@ export type Command =
   | "job.resume"
   | "job.cancel"
   | "job.retry"
+  | "job.delete"
   | "playlist.discover"
+  | "playlist.related"
   | "playlist.enqueue"
   | "media.probe"
   | "media.convert"
   | "dialog.select_directory"
   | "dialog.select_file"
   | "platform.reveal"
+  | "platform.share"
+  | "platform.native_fullscreen"
+  | "platform.native_picture_in_picture"
+  | "platform.native_picture_in_picture_status"
+  | "platform.media_state"
+  | "clipboard.read_text"
+  | "clipboard.write_text"
   | "library.search"
   | "library.remove"
+  | "library.delete"
   | "history.clear"
   | "settings.get"
   | "settings.update"
   | "profiles.list"
+  | "stream.open"
+  | "stream.status"
+  | "stream.close"
   | "diagnostics.export"
   | "diagnostics.health"
   | "diagnostics.fetch_binaries"
+  | "diagnostics.updater_status"
+  | "diagnostics.update_component"
   | "capabilities.get";
 
 export class IpcError extends Error {
   readonly code: string;
   readonly retryable: boolean;
+  readonly status?: number;
   readonly details: Record<string, unknown>;
   readonly correlationId?: string;
 
@@ -80,6 +99,7 @@ export class IpcError extends Error {
     this.name = "IpcError";
     this.code = error.code;
     this.retryable = error.retryable;
+    this.status = error.status;
     this.details = error.details ?? {};
     this.correlationId = error.correlation_id;
   }
@@ -89,10 +109,8 @@ export class IpcError extends Error {
 const TOKEN_HEADER = "X-VyDrill-Token";
 /** Query parameter used when the session token has to travel in the URL. */
 const TOKEN_PARAM = "token";
-/** Where the session token is kept for the lifetime of the window. */
+/** Where an explicit session token is kept for the lifetime of the tab. */
 const TOKEN_STORAGE_KEY = "vydrill.bridge.token";
-
-export type Transport = "bridge" | "mock";
 
 type Listener = (event: JobEvent) => void;
 
@@ -130,36 +148,8 @@ function readToken(): string | null {
 
 class IpcClient {
   private listeners = new Set<Listener>();
-  private transport: Promise<Transport> | null = null;
   private token: string | null | undefined;
   private eventSource: EventSource | null = null;
-
-  /** Resolve (once) which transport this window should use. */
-  private resolveTransport(): Promise<Transport> {
-    if (!this.transport) {
-      this.transport = this.detectTransport();
-    }
-    return this.transport;
-  }
-
-  private async detectTransport(): Promise<Transport> {
-    if (typeof window === "undefined") return "mock";
-
-    const { protocol, hostname } = window.location;
-    const isLocal =
-      protocol === "http:" || protocol === "https:" ? true : hostname === "localhost";
-    if (!isLocal) return "mock";
-
-    try {
-      const response = await fetch("/api/v1/health", {
-        headers: { Accept: "application/json" },
-      });
-      if (response.ok) return "bridge";
-    } catch {
-      // No bridge on this origin — the UI is running standalone.
-    }
-    return "mock";
-  }
 
   /** The session token used by the bridge transport. */
   private getToken(): string | null {
@@ -169,18 +159,29 @@ class IpcClient {
     return this.token;
   }
 
+  /**
+   * The session token, for the requests that cannot carry a header.
+   *
+   * A media element asks the bridge for the stream bytes with a plain GET, so
+   * the token has to travel in the URL.
+   */
+  tokenForMedia(): string | null {
+    return this.getToken();
+  }
+
   /** Invoke an allowlisted command and return its typed payload. */
-  async invoke<T>(command: Command, payload: Record<string, unknown> = {}): Promise<T> {
-    const transport = await this.resolveTransport();
-    if (transport === "bridge") {
-      return this.bridgeInvoke<T>(command, payload);
-    }
-    return mockInvoke<T>(command, payload);
+  async invoke<T>(
+    command: Command,
+    payload: Record<string, unknown> = {},
+    signal?: AbortSignal,
+  ): Promise<T> {
+    return this.bridgeInvoke<T>(command, payload, signal);
   }
 
   private async bridgeInvoke<T>(
     command: Command,
     payload: Record<string, unknown>,
+    signal?: AbortSignal,
   ): Promise<T> {
     const token = this.getToken();
     const headers: Record<string, string> = {
@@ -195,8 +196,16 @@ class IpcClient {
         method: "POST",
         headers,
         body: JSON.stringify(payload),
+        signal,
       });
     } catch {
+      if (signal?.aborted) {
+        throw new IpcError({
+          code: "BRIDGE_REQUEST_CANCELLED",
+          message: "The VyDrill request was cancelled.",
+          retryable: true,
+        });
+      }
       throw new IpcError({
         code: "BRIDGE_UNREACHABLE",
         message: "The VyDrill service is not responding. Restart the application.",
@@ -243,14 +252,7 @@ class IpcClient {
   /** Subscribe to job events pushed from the engine. */
   subscribe(listener: Listener): () => void {
     this.listeners.add(listener);
-
-    void this.resolveTransport().then((transport) => {
-      if (transport === "bridge") {
-        this.connectEventStream();
-      } else {
-        mockSubscribe(listener);
-      }
-    });
+    this.connectEventStream();
 
     return () => {
       this.listeners.delete(listener);
@@ -292,12 +294,19 @@ class IpcClient {
 
 export const ipc = new IpcClient();
 
-/** True when the interface is connected to a real VyDrill backend. */
-export function isDesktop(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    (window.location.protocol === "http:" || window.location.protocol === "https:")
-  );
+/**
+ * Build the URL of a media stream served by the local bridge.
+ *
+ * A `<video>` element cannot attach a header to its request. Same-origin
+ * browser sessions are authorized by the private cookie installed at the
+ * application root; when the native window opened with an explicit token,
+ * that token travels in the query string as a fallback.
+ */
+export function streamUrl(path: string): string {
+  const token = ipc.tokenForMedia();
+  if (!token) return path;
+  const separator = path.includes("?") ? "&" : "?";
+  return `${path}${separator}${TOKEN_PARAM}=${encodeURIComponent(token)}`;
 }
 
 // -- Typed command helpers --------------------------------------------------
@@ -321,14 +330,40 @@ export const api = {
 
   validateUrl: (url: string) => ipc.invoke<ValidationResult>("source.validate_url", { url }),
 
-  discover: (url: string) =>
+  /**
+   * Look at an item.
+   *
+   * `forPlayback` asks for the stream addresses that another program may
+   * open — the player reads the media with FFmpeg, not with the extractor
+   * that discovered it. The extraction is remembered, so opening the stream
+   * straight afterwards does not have to fetch everything a second time.
+   */
+  discover: (url: string, options?: { forPlayback?: boolean }) =>
     ipc.invoke<{ kind: "media" | "playlist"; media?: MediaInfo; playlist?: PlaylistInfo }>(
       "source.discover",
-      { url },
+      { url, for_playback: options?.forPlayback ?? false },
     ),
+
+  /**
+   * Search the integrated source for candidate media.
+   *
+   * The result is discovery metadata only. The selected item is discovered
+   * again through `source.discover` before it is played or saved.
+   */
+  searchSources: (query: string, limit = 10) =>
+    ipc.invoke<{ results: SourceSearchResult[] }>("source.search", { query, limit }),
 
   discoverPlaylist: (url: string) =>
     ipc.invoke<{ playlist: PlaylistInfo }>("playlist.discover", { url }),
+
+  /**
+   * The videos the source offers as a follow-up to this one.
+   *
+   * A single video has no playlist of its own, so this is what the player
+   * moves on to when it ends.
+   */
+  discoverRelated: (url: string) =>
+    ipc.invoke<{ playlist: PlaylistInfo }>("playlist.related", { url }),
 
   createJob: (
     config: JobConfig,
@@ -359,6 +394,18 @@ export const api = {
   cancelJob: (jobId: string) => ipc.invoke<{ ok: boolean }>("job.cancel", { job_id: jobId }),
   retryJob: (jobId: string) => ipc.invoke<{ ok: boolean; job: Job }>("job.retry", { job_id: jobId }),
 
+  /**
+   * Delete a job from VyDrill, keeping the media the user downloaded.
+   *
+   * The downloaded video belongs to the user, so it stays on the disk. Only
+   * the records go away — along with the partial data of a transfer that
+   * never finished, which belongs to no finished file.
+   *
+   * `deleteMedia` is the explicit opt-in for removing the media too.
+   */
+  deleteJob: (jobId: string, deleteMedia = false) =>
+    ipc.invoke<DeleteResult>("job.delete", { job_id: jobId, delete_media: deleteMedia }),
+
   probe: (path: string) => ipc.invoke<{ probe: MediaProbeResult }>("media.probe", { path }),
 
   convert: (path: string, config: JobConfig) =>
@@ -372,10 +419,99 @@ export const api = {
 
   reveal: (path: string) => ipc.invoke<{ ok: boolean }>("platform.reveal", { path }),
 
+  share: (path: string) => ipc.invoke<{ ok: boolean }>("platform.share", { path }),
+
+  /**
+   * Enter or leave Android's native fullscreen mode.
+   *
+   * Android's WebView does not implement the browser Fullscreen API in a
+   * dependable way.  The native shell hides the system bars instead and
+   * reports the real state back to the player.
+   */
+  setNativeFullscreen: (active: boolean) =>
+    ipc.invoke<{ ok: boolean; supported: boolean; active: boolean }>(
+      "platform.native_fullscreen",
+      { active },
+    ),
+
+  /**
+   * Read Android's native Picture-in-Picture state.
+   *
+   * Android's Activity owns the floating window, so the web view asks the
+   * native shell whether that mode is available and whether it is active.
+   */
+  nativePictureInPictureStatus: () =>
+    ipc.invoke<{ ok: boolean; supported: boolean; active: boolean }>(
+      "platform.native_picture_in_picture_status",
+    ),
+
+  /**
+   * Enter or leave Android's native Picture-in-Picture mode.
+   *
+   * This is the fallback for web views that implement neither the standard
+   * Picture-in-Picture API nor WebKit's older presentation-mode API.
+   */
+  setNativePictureInPicture: (active: boolean) =>
+    ipc.invoke<{ ok: boolean; supported: boolean; active: boolean }>(
+      "platform.native_picture_in_picture",
+      { active },
+    ),
+
+  /**
+   * Tell the native shell what the media element is actually doing.
+   *
+   * The state lets Android's notification and lock-screen controls reflect
+   * the real playback state instead of guessing it from the web view.
+   */
+  setNativeMediaState: (
+    state: "playing" | "paused" | "stopped",
+    title?: string | null,
+    sessionId?: string | null,
+    position?: number | null,
+  ) =>
+    ipc.invoke<{ ok: boolean }>("platform.media_state", {
+      state,
+      title: title ?? null,
+      session_id: sessionId ?? null,
+      position_seconds: typeof position === "number" && Number.isFinite(position) ? position : null,
+    }),
+
+  /**
+   * Read the text on the system clipboard.
+   *
+   * The web view has no context menu of its own, so the interface asks the
+   * engine for the clipboard. Reading is all this does — the user's own
+   * clipboard is never written to.
+   */
+  readClipboardText: () =>
+    ipc.invoke<{ ok: boolean; text: string }>("clipboard.read_text", {}),
+
+  /**
+   * Put text on the system clipboard.
+   *
+   * The engine reaches the operating system's native clipboard. This is the
+   * only reliable path in Android WebView, including the old releases that
+   * VyDrill supports and where the browser clipboard API does not exist.
+   */
+  writeClipboardText: (text: string) =>
+    ipc.invoke<{ ok: boolean }>("clipboard.write_text", { text }),
+
   searchLibrary: (query = "") => ipc.invoke<{ items: LibraryItem[] }>("library.search", { query }),
 
   removeFromLibrary: (libraryId: string) =>
     ipc.invoke<{ ok: boolean }>("library.remove", { library_id: libraryId }),
+
+  /**
+   * Remove a library entry, keeping the media file on the disk.
+   *
+   * The file belongs to the user; deleting the entry only removes it from
+   * VyDrill.
+   */
+  deleteLibraryEntry: (libraryId: string) =>
+    ipc.invoke<{ ok: boolean; deleted: boolean; path: string; error: string | null }>(
+      "library.delete",
+      { library_id: libraryId },
+    ),
 
   clearHistory: () => ipc.invoke<{ ok: boolean; removed: number }>("history.clear"),
 
@@ -385,6 +521,48 @@ export const api = {
     ipc.invoke<{ settings: Settings }>("settings.update", { settings }),
 
   listProfiles: () => ipc.invoke<{ profiles: Profile[] }>("profiles.list"),
+
+  /**
+   * Open a streaming playback session for a source.
+   *
+   * The audio may be levelled to the streaming target and carried at a
+   * higher rate than the source offers. Both take a re-encode of the
+   * sound on the way past.
+   */
+  openStream: (
+    url: string,
+    options?: {
+      formatId?: string;
+      maxHeight?: number;
+      startSeconds?: number;
+      audioEnhance?: string | null;
+      audioBitrate?: string | null;
+      audioOnly?: boolean;
+      legacyPlayback?: boolean;
+    },
+  ) =>
+    ipc.invoke<{ session: StreamSession }>("stream.open", {
+      url,
+      format_id: options?.formatId ?? null,
+      max_height: options?.maxHeight ?? null,
+      start_seconds: options?.startSeconds ?? null,
+      audio_enhance: options?.audioEnhance ?? null,
+      audio_bitrate: options?.audioBitrate ?? null,
+      audio_only: options?.audioOnly ?? false,
+      legacy_playback: options?.legacyPlayback ?? false,
+    }),
+
+  /** Read the current state of a streaming playback session. */
+  streamStatus: (sessionId: string, signal?: AbortSignal) =>
+    ipc.invoke<{ session: StreamSession }>(
+      "stream.status",
+      { session_id: sessionId },
+      signal,
+    ),
+
+  /** Close a streaming playback session and release its resources. */
+  closeStream: (sessionId: string) =>
+    ipc.invoke<{ ok: boolean; session_id: string }>("stream.close", { session_id: sessionId }),
 
   capabilities: (refresh = false) =>
     ipc.invoke<FormatCatalogue & { capabilities: AppStatus["capabilities"] }>(
@@ -400,6 +578,28 @@ export const api = {
       "diagnostics.fetch_binaries",
     ),
 
+  /**
+   * The state of the tools that can be updated.
+   *
+   * The extractor and FFmpeg both move quickly, and a site that changes
+   * how it hands out its streams usually needs a newer extractor than the
+   * one that is installed.
+   */
+  updaterStatus: () => ipc.invoke<UpdaterStatus>("diagnostics.updater_status"),
+
+  /**
+   * Update one of the tools VyDrill depends on.
+   *
+   * The update is explicit, and it only ever touches the environment
+   * VyDrill itself runs in — a separate downloader of the user's own is
+   * left exactly as it was.
+   */
+  updateComponent: (component: string, checkOnly = false) =>
+    ipc.invoke<UpdateResult>("diagnostics.update_component", {
+      component,
+      check_only: checkOnly,
+    }),
+
   health: () =>
     ipc.invoke<{
       binaries: AppStatus["binaries"];
@@ -408,264 +608,3 @@ export const api = {
       schema_version: number;
     }>("diagnostics.health"),
 };
-
-// -- Browser mock backend ---------------------------------------------------
-
-/**
- * A mock backend used only when the UI runs outside the desktop shell. It
- * lets the interface be developed and reviewed in a browser without the
- * Python engine.
- */
-const mockJobs = new Map<string, Job>();
-const mockListeners = new Set<Listener>();
-let mockCounter = 0;
-
-function mockEmit(type: string, payload: Record<string, unknown>) {
-  mockListeners.forEach((listener) => listener({ type, payload } as JobEvent));
-}
-
-function mockSubscribe(listener: Listener) {
-  mockListeners.add(listener);
-}
-
-function mockJob(partial: Partial<Job>): Job {
-  mockCounter += 1;
-  const now = Date.now() / 1000;
-  return {
-    id: `mock-${mockCounter}`,
-    state: "QUEUED",
-    priority: "NORMAL",
-    config: null,
-    item_id: null,
-    parent_job_id: null,
-    source_key: null,
-    title: null,
-    attempt_no: 0,
-    percent: 0,
-    speed: null,
-    eta: null,
-    error_code: null,
-    error_message: null,
-    created_at: now,
-    updated_at: now,
-    ...partial,
-  };
-}
-
-async function mockInvoke<T>(command: Command, payload: Record<string, unknown>): Promise<T> {
-  await new Promise((resolve) => setTimeout(resolve, 120));
-
-  switch (command) {
-    case "ping":
-      return { pong: true } as T;
-
-    case "app.get_status":
-      return {
-        app_name: "VyDrill",
-        tagline: "From Stream to Storage",
-        version: "1.0.0",
-        protocol_version: 1,
-        platform: {
-          os: "browser",
-          arch: "browser",
-          python: "-",
-          system: "Browser",
-          release: "-",
-          frozen: false,
-        },
-        paths: {
-          data_root: "(browser preview)",
-          config_root: "(browser preview)",
-          database: "(browser preview)",
-          downloads: "(browser preview)",
-          logs: "(browser preview)",
-          temp: "(browser preview)",
-          portable: false,
-        },
-        binaries: { healthy: false, target: "browser", binaries: [] },
-        javascript: {
-          available: false,
-          name: null,
-          path: null,
-          version: null,
-          error: "No JavaScript runtime is available in browser preview mode.",
-        },
-        capabilities: {
-          available: false,
-          version: null,
-          configuration: null,
-          error: "FFmpeg is not available in browser preview mode.",
-          encoders: [],
-          muxers: [],
-          filters: [],
-          counts: { encoders: 0, decoders: 0, muxers: 0, demuxers: 0, filters: 0 },
-        },
-        queue: { counts: {}, pending: mockJobs.size },
-        database: { schema_version: 3, path: "(browser preview)", healthy: true },
-        sources: [],
-        uptime_seconds: 0,
-      } as T;
-
-    case "source.list":
-      return {
-        adapters: [
-          {
-            key: "youtube",
-            display_name: "YouTube",
-            hosts: ["youtube.com"],
-            policy_url: "https://www.youtube.com/static?template=terms",
-            supports_playlists: true,
-            supports_pause: true,
-            supports_resume: true,
-            supports_subtitles: true,
-            supports_thumbnails: true,
-            supports_metadata_edit: true,
-            max_concurrent: 2,
-          },
-          {
-            key: "generic",
-            display_name: "Any supported site",
-            hosts: [],
-            policy_url: "https://github.com/yt-dlp/yt-dlp",
-            supports_playlists: true,
-            supports_pause: true,
-            supports_resume: true,
-            supports_subtitles: true,
-            supports_thumbnails: true,
-            supports_metadata_edit: true,
-            max_concurrent: 2,
-          },
-        ],
-        audio_formats: {},
-        video_containers: [],
-      } as T;
-
-    case "source.validate_url":
-      return {
-        valid: true,
-        reason: null,
-        adapter_key: "generic",
-        adapter_name: "Any supported site",
-      } as T;
-
-    case "job.create": {
-      const config = payload.config as JobConfig | undefined;
-      const job = mockJob({
-        title: (payload.title as string | undefined) ?? config?.url ?? "Mock job",
-        state: "QUEUED",
-      });
-      mockJobs.set(job.id, job);
-      mockEmit("job.created", { job_id: job.id, title: job.title });
-      setTimeout(() => {
-        mockEmit("job.progress", { job_id: job.id, percent: 100, phase: "completed" });
-        mockEmit("job.completed", { job_id: job.id, path: "/tmp/mock.mp4" });
-      }, 500);
-      return { job_id: job.id, job } as T;
-    }
-
-    case "job.list": {
-      const jobs = Array.from(mockJobs.values());
-      return { jobs, total: jobs.length } as T;
-    }
-
-    case "job.get": {
-      const job = mockJobs.get(String(payload.job_id ?? ""));
-      return { job, outputs: [], events: [] } as T;
-    }
-
-    case "job.pause":
-    case "job.resume":
-    case "job.cancel":
-    case "job.retry": {
-      const job = mockJobs.get(String(payload.job_id ?? ""));
-      return { ok: true, job } as T;
-    }
-
-    case "library.search":
-      return { items: [] } as T;
-
-    case "library.remove":
-    case "history.clear":
-      return { ok: true, removed: 0 } as T;
-
-    case "settings.get":
-      return {
-        settings: {
-          theme: "system",
-          output_dir: "",
-          download_concurrency: 2,
-          transcode_concurrency: 1,
-          filename_template: "{title}.{ext}",
-          collision_policy: "ask",
-          notifications: true,
-          confirm_before_delete: true,
-          bandwidth_limit: null,
-          user_ffmpeg_path: null,
-          user_ffprobe_path: null,
-          user_javascript_path: null,
-          proxy: null,
-          cookies_from_browser: null,
-          embed_metadata: true,
-          embed_thumbnail: false,
-          write_subtitles: false,
-          subtitle_languages: [],
-          telemetry: false,
-        },
-      } as T;
-
-    case "settings.update":
-      return { settings: payload.settings } as T;
-
-    case "profiles.list":
-      return { profiles: [] } as T;
-
-    case "capabilities.get":
-      return {
-        capabilities: {
-          available: false,
-          version: null,
-          configuration: null,
-          error: "FFmpeg is not available in browser preview mode.",
-          encoders: [],
-          muxers: [],
-          filters: [],
-          counts: { encoders: 0, decoders: 0, muxers: 0, demuxers: 0, filters: 0 },
-        },
-        audio_formats: {},
-        video_containers: [],
-        video_codecs: [],
-        audio_codecs: [],
-      } as T;
-
-    case "diagnostics.health":
-      return {
-        binaries: { healthy: false, target: "browser", binaries: [] },
-        javascript: {
-          available: false,
-          name: null,
-          path: null,
-          version: null,
-          error: "No JavaScript runtime is available in browser preview mode.",
-        },
-        capabilities: {
-          available: false,
-          version: null,
-          configuration: null,
-          error: "FFmpeg is not available in browser preview mode.",
-          encoders: [],
-          muxers: [],
-          filters: [],
-          counts: { encoders: 0, decoders: 0, muxers: 0, demuxers: 0, filters: 0 },
-        },
-        database_healthy: true,
-        schema_version: 3,
-      } as T;
-
-    default:
-      throw new IpcError({
-        code: "COMMAND_NOT_ALLOWED",
-        message: `Command '${command}' is not available in browser preview mode.`,
-        retryable: false,
-      });
-  }
-}

@@ -7,7 +7,14 @@
  */
 
 import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, CheckSquare, Download, ListVideo, Square } from "lucide-react";
+import {
+  AlertTriangle,
+  CheckSquare,
+  Download,
+  FolderOpen,
+  ListVideo,
+  Square,
+} from "lucide-react";
 
 import {
   Alert,
@@ -36,6 +43,8 @@ export function Playlist() {
   const [enqueueing, setEnqueueing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<string | null>(null);
+  /** The folder the items are being written into, for the shortcut. */
+  const [resultFolder, setResultFolder] = useState<string | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [profileKey, setProfileKey] = useState("best");
@@ -88,6 +97,22 @@ export function Playlist() {
     setSelected(new Set(playlist.entries.slice(0, 10).map((entry) => entry.source_key)));
   };
 
+  /**
+   * Choose the folder the items are written into.
+   *
+   * A playlist is many files, so naming where they go each time is worth
+   * doing. The folder is not made the default — a single video uses the
+   * one the user chose in Settings.
+   */
+  const pickFolder = useCallback(async () => {
+    try {
+      const result = await api.selectDirectory("Choose the download folder");
+      if (result.path) setOutputDir(result.path);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
   const enqueue = useCallback(async () => {
     if (!playlist) return;
     setEnqueueing(true);
@@ -104,6 +129,7 @@ export function Playlist() {
         audio_format: null,
         audio_bitrate: null,
         audio_codec: null,
+        audio_enhance: null,
         audio_stream_index: 0,
         video_codec: null,
         video_height: null,
@@ -130,6 +156,7 @@ export function Playlist() {
         profile: profileKey || undefined,
       });
       setResult(`${response.total} item${response.total === 1 ? "" : "s"} added to the queue.`);
+      setResultFolder(outputDir);
       setPlaylist(null);
       setSelected(new Set());
     } catch (err) {
@@ -142,7 +169,7 @@ export function Playlist() {
   const totalDuration = playlist?.entries.reduce((sum, entry) => sum + (entry.duration ?? 0), 0) ?? 0;
 
   return (
-    <div className="mx-auto max-w-5xl space-y-4 p-6">
+    <div className="mx-auto max-w-5xl space-y-4 p-4 sm:p-6">
       <Card>
         <CardBody>
           <UrlInput
@@ -157,7 +184,21 @@ export function Playlist() {
       </Card>
 
       {result ? (
-        <Alert tone="success">{result}</Alert>
+        <Alert tone="success">
+          <div className="flex flex-wrap items-center gap-2">
+            <span>{result}</span>
+            {resultFolder ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => void api.reveal(resultFolder).catch(() => undefined)}
+                icon={<FolderOpen className="size-3.5" aria-hidden />}
+              >
+                Open the folder
+              </Button>
+            ) : null}
+          </div>
+        </Alert>
       ) : null}
 
       {loading ? (
@@ -190,7 +231,7 @@ export function Playlist() {
                 </div>
               }
             />
-            <CardBody className="max-h-[26rem] overflow-y-auto p-0">
+            <CardBody className="max-h-[min(26rem,45dvh)] overflow-y-auto overscroll-contain p-0">
               {playlist.entries.length === 0 ? (
                 <EmptyState
                   icon={<ListVideo className="size-5" aria-hidden />}
@@ -214,7 +255,7 @@ export function Playlist() {
 
           <Card>
             <CardHeader title="Download options" description="Applied to every selected item." />
-            <CardBody className="grid gap-4 sm:grid-cols-2">
+            <CardBody className="grid gap-4 @2xl:grid-cols-2">
               <div>
                 <Label>Profile</Label>
                 <Select value={profileKey} onChange={(event) => setProfileKey(event.target.value)}>
@@ -227,15 +268,30 @@ export function Playlist() {
               </div>
 
               <div>
-                <Label>Output folder</Label>
-                <Input
-                  value={outputDir}
-                  onChange={(event) => setOutputDir(event.target.value)}
-                  spellCheck={false}
-                />
+                <Label hint="where the items are written">Output folder</Label>
+                <div className="flex flex-col gap-2 @3xl:flex-row">
+                  <Input
+                    value={outputDir}
+                    onChange={(event) => setOutputDir(event.target.value)}
+                    spellCheck={false}
+                    placeholder="/path/to/downloads"
+                  />
+                  <Button
+                    variant="outline"
+                    className="shrink-0"
+                    onClick={() => void pickFolder()}
+                    icon={<FolderOpen className="size-4" aria-hidden />}
+                  >
+                    Browse
+                  </Button>
+                </div>
+                <p className="mt-1.5 text-[11px] text-muted">
+                  All the selected items are written into this one folder, and the
+                  Queue screen has a button that opens it.
+                </p>
               </div>
 
-              <div className="sm:col-span-2">
+              <div className="@2xl:col-span-2">
                 <Label hint="{index}, {title}, {creator}, {quality}">Filename template</Label>
                 <Input value={template} onChange={(event) => setTemplate(event.target.value)} spellCheck={false} />
               </div>
@@ -284,6 +340,7 @@ function PlaylistRow({
   return (
     <li className="flex items-center gap-3 px-4 py-2.5 hover:bg-surface-sunken/50">
       <Checkbox
+        id={`playlist-select-${entry.source_key}`}
         checked={selected}
         onChange={onToggle}
         label=""
@@ -297,7 +354,7 @@ function PlaylistRow({
         <img
           src={entry.thumbnail}
           alt=""
-          className="h-9 w-16 shrink-0 rounded object-cover"
+          className="hidden h-9 w-16 shrink-0 rounded object-cover @3xl:block"
           onError={(event) => {
             event.currentTarget.style.display = "none";
           }}

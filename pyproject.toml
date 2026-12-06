@@ -8,8 +8,8 @@ version = "1.0.0"
 description = "VyDrill — From Stream to Storage. A cross-platform desktop media acquisition and processing app."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT" }
-authors = [{ name = "VyDrill Contributors" }]
+license = { text = "Proprietary — VyDrill Educational Use Licence" }
+authors = [{ name = "Sandeep Lohani" }]
 keywords = ["media", "downloader", "ffmpeg", "desktop", "yt-dlp"]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -17,7 +17,6 @@ classifiers = [
     "Environment :: MacOS X",
     "Environment :: Win32 (MS Windows)",
     "Intended Audience :: End Users/Desktop",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
@@ -71,13 +70,16 @@ vydrill_engine = "backend/vydrill_engine"
 "vydrill_engine.persistence" = "backend/vydrill_engine/persistence"
 "vydrill_engine.platform" = "backend/vydrill_engine/platform"
 "vydrill_engine.source_adapters" = "backend/vydrill_engine/source_adapters"
+"vydrill_engine.streaming" = "backend/vydrill_engine/streaming"
 vydrill_desktop = "apps/desktop/shell/vydrill_desktop"
 
 [tool.setuptools.package-data]
-vydrill_desktop = ["static/**/*", "static/*"]
+# The compiled interface, and the application icon the window carries.
+vydrill_desktop = ["static/**/*", "static/*", "assets/**/*", "assets/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["backend/tests", "apps/desktop/shell/tests"]
+pythonpath = ["apps/Mobile_apk/python", "apps/Mobile_apk"]
 python_files = ["test_*.py"]
 addopts = "-q --strict-markers"
 asyncio_default_fixture_loop_scope = "function"
@@ -90,6 +92,10 @@ markers = [
 line-length = 100
 target-version = "py311"
 src = ["backend", "apps/desktop/shell"]
+# The Android recipes are patched copies of upstream python-for-android
+# sources.  Their upstream naming and platform idioms are intentionally
+# preserved, so the application's lint rules do not apply to that directory.
+extend-exclude = ["apps/Mobile_apk/p4a-recipes"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "UP", "B", "C4", "SIM", "RUF", "BLE", "ARG", "PTH"]
@@ -106,7 +112,7 @@ ignore = ["E501", "BLE001"]
 "backend/vydrill_engine/source_adapters/base.py" = ["ARG002"]
 # yt-dlp's hook and error signatures are fixed by yt-dlp itself.
 "backend/vydrill_engine/source_adapters/youtube.py" = ["ARG001", "ARG004"]
-"backend/vydrill_engine/source_adapters/ytdlp.py" = ["ARG001", "ARG004"]
+"backend/vydrill_engine/source_adapters/ytdlp.py" = ["ARG001", "ARG002", "ARG004"]
 # Service methods keep a uniform signature for future use and for the
 # interface they implement.
 "backend/vydrill_engine/application/job_service.py" = ["ARG002"]

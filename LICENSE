@@ -1,27 +1,324 @@
-MIT License
+VYDRILL — EDUCATIONAL USE LICENCE
+=================================
 
-Copyright (c) 2026 VyDrill Contributors
+Version 1.0 — 13 November 2026
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+Copyright (c) 2026 Sandeep Lohani. All rights reserved.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+Contact: osdev.admin@gmail.com
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+VyDrill ("the Application") is the proprietary work of Sandeep Lohani
+("the Developer"), the developer of VyDrill. This licence governs the use
+of the Application, including its source code, its object code, its
+compiled builds, its user interface, its artwork, its documentation and
+its name.
+
+This is NOT an open-source licence. No permission is granted to copy,
+publish, distribute, sublicense, sell, or create derivative works of the
+Application except as expressly set out below.
+
+Every copy of the Application carries this licence, and accepting it — by
+installing, running, or using the Application in any way — is the
+acceptance of every term below.
+
+
+1.  GRANT OF LICENCE
+--------------------
+
+Subject to the terms of this licence, the Developer grants the person who
+accepts it ("the User") a limited, non-exclusive, non-transferable,
+revocable and personal licence to:
+
+  a. install and run the Application on any number of computers the User
+     owns or controls;
+  b. use the Application for the User's own personal, educational,
+     research, study, evaluation and non-commercial purposes;
+  c. make one archival backup copy of the Application.
+
+No other right is granted. Every right not expressly granted in this
+licence is reserved to the Developer.
+
+
+2.  EDUCATIONAL AND NON-COMMERCIAL USE ONLY
+--------------------------------------------
+
+The Application is provided for **educational, research, study,
+evaluation and personal, non-commercial purposes only**.
+
+The User shall not use the Application, directly or indirectly, for any
+commercial purpose, including but not limited to:
+
+  a. selling, renting, leasing, licensing, sublicensing, subscribing to
+     or charging for the Application or for any output produced with it;
+  b. running the Application as part of a service that is offered to
+     others, whether for money or for free;
+  c. incorporating the Application, in whole or in part, into a product,
+     platform, course, commercial offering or workflow that is offered to
+     third parties;
+  d. using the Application to produce material for sale, advertising,
+     paid publication or any other revenue-generating activity.
+
+Any use of the Application that is not educational or personal
+non-commercial use requires the Developer's prior written permission, and
+such permission may be withheld at the Developer's sole discretion.
+
+
+3.  THE USER IS RESPONSIBLE
+----------------------------
+
+The Application retrieves material from sources that are operated by
+others. The Developer provides the tool; the User decides what it is
+used for.
+
+The User is **solely and entirely responsible** for:
+
+  a. possessing the right, the licence, the permission or the authority to
+     retrieve, stream, convert, store and keep every item the User
+     handles with the Application;
+  b. complying with the terms of service, the acceptable-use policy, the
+     copyright notice and the licence of every source the User uses, and
+     with the law of every jurisdiction in which the User operates;
+  c. observing copyright law, performers' rights, moral rights,
+     database rights, privacy law and any other applicable law;
+  d. the content of every file the User creates, converts, shares or
+     publishes with the help of the Application;
+  e. the security of their own machine, their own accounts and their own
+     credentials;
+  f. the backup, retention and deletion of every file the Application
+     produces.
+
+The Application does not grant permission to download anything, and the
+Developer does not grant, imply or assist in any such permission. The
+Developer neither hosts nor endorses any source, and the Developer does
+not know, and cannot know, what the User retrieves with the Application.
+
+Nothing in this licence, and nothing in the Application itself, is an
+endorsement of, or a legal opinion about, any particular use of the
+Application.
+
+
+4.  PROHIBITED ACTS
+-------------------
+
+Without the Developer's prior written permission, the User shall not:
+
+  a. decompile, disassemble, de-obfuscate, decompile any portion of,
+     reverse engineer, or otherwise attempt to derive the source code,
+     object code, algorithms, logic or structure of the Application, in
+     source or in object form, by any means whatsoever;
+  b. modify, adapt, translate, port, localise, patch, translate or create
+     any derivative work of the Application, in whole or in part;
+  c. sell, resell, rent, lease, license, sublicense, rent, trade,
+     distribute, publish, upload, share, post, publish to any repository
+     or marketplace, or otherwise make available or offer to make
+     available the Application, in source or in object form, modified or
+     unmodified;
+  d. distribute, publish, upload or make available the Application or any
+     part of it in any form — including as a fork, a mirror, a
+     container image, a package on an index, a prebuilt binary, or a
+     hosted copy;
+  e. remove, obscure, alter or interfere with any copyright notice,
+     trademark, signature, watermark, end-user agreement, licence
+     agreement or other proprietary notice in the Application or in any
+     part of it, including the "CodedBy:SandeepLohani" signature and the
+     VyDrill name and mark;
+  f. use the Application, the VyDrill name, or the Developer's name in any
+     way that suggests endorsement, sponsorship, affiliation or
+     approval without the Developer's prior written permission;
+  g. remove, bypass, disable or circumvent any licence check, activation
+     check, integrity check, telemetry notice or other protective measure
+     in the Application;
+  h. use the Application to build, train, fine-tune or evaluate any
+     machine-learning model, or to create a dataset from it, without the
+     Developer's prior written permission.
+
+
+5.  THE EXCEPTION THAT THE LAW ITSELF MAKES
+--------------------------------------------
+
+Where the law of the User's jurisdiction makes it unlawful to prohibit
+the acts described in clause 4(a) — the right to inspect the source code
+for the purpose of correcting errors, for instance, where the law grants
+that right notwithstanding a contractual prohibition — then that right is
+not affected by this licence, and clause 4(a) is read so as to give way
+to it to the extent of the conflict.
+
+This exception applies **only** to the acts that the law protects, and
+only to the extent the law protects them. It does not permit the use of
+any information so obtained for any other purpose, and it does not
+permit the modification, distribution or sale of the Application.
+
+To exercise a right that the law grants, the User may ask the Developer
+for the information concerned. The Developer will respond to a written
+request, made in good faith, identifying the right relied upon and the
+jurisdiction relied upon.
+
+
+6.  OWNERSHIP
+-------------
+
+The Application is and remains the sole property of the Developer. All
+copyright, intellectual-property and other proprietary rights in the
+Application, in every part of it, and in the name, mark, artwork,
+signature, documentation and design of it, belong to the Developer.
+
+Nothing in this licence transfers ownership of anything.
+
+This licence does not grant any trademark or brand licence. The User
+shall not use the VyDrill name or mark in a way that is not permitted by
+clause 4(e) and 4(f).
+
+
+7.  THE USER'S CONTRIBUTIONS
+------------------------------
+
+If the User sends the Developer a suggestion, idea, patch, translation or
+other contribution, the Developer may use it without restriction and
+without payment, and the User gives the Developer a perpetual, worldwide,
+irrevocable, royalty-free licence to do so — including the right to
+sub-license the contribution as part of the Application. The Developer is
+not obliged to use any contribution.
+
+
+8.  TERMINATION
+----------------
+
+This licence ends automatically and without notice if the User breaches any
+of its terms. On termination the User shall stop using the Application and
+delete every copy of it, including every backup, from every machine the
+User controls.
+
+Termination does not affect the survival of the clauses that by their
+nature are meant to survive, including clauses 4, 6, 9, 10, 11 and 12.
+
+
+9.  DISCLAIMER OF WARRANTY
+---------------------------
+
+THE APPLICATION IS PROVIDED "AS IS" AND "AS AVAILABLE", WITHOUT WARRANTY OF
+ANY KIND, EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, TITLE AND
+NON-INFRINGEMENT.
+
+The Developer does not warrant that the Application will be uninterrupted,
+error-free, or free of harmful components, that it will meet the User's
+requirements, or that it will work with any particular source, site,
+network, file, device or operating system.
+
+The Developer does not warrant that any material retrieved with the
+Application is accurate, complete, legal to possess, free of malware, or
+free of any third party's rights.
+
+
+10. LIMITATION OF LIABILITY
+-----------------------------
+
+TO THE MAXIMUM EXTENT PERMITTED BY THE LAW THAT APPLIES, THE DEVELOPER
+SHALL NOT BE LIABLE FOR ANY CLAIM, LOSS, DAMAGE, COST, EXPENSE OR
+LIABILITY — WHETHER IN CONTRACT, TORT (INCLUDING NEGLIGENCE), STATUTORY
+DUTY, OR ANY OTHER THEORY — ARISING OUT OF OR IN CONNECTION WITH THE
+APPLICATION OR ITS USE, OR FROM ANY MEDIA OBTAINED THROUGH IT.
+
+THIS INCLUDES, WITHOUT LIMITATION, LOSS OF DATA, LOSS OF PROFITS, LOSS
+OF GOODWILL, BUSINESS INTERRUPTION, LOSS OF ANTICIPATED SAVINGS,
+INFRINGEMENT OF THIRD-PARTY RIGHTS, AND ANY CLAIM BY A THIRD PARTY THAT
+THE APPLICATION OR ITS USE CAUSED HARM.
+
+The User is solely responsible for backing up their own data, and for
+every decision the User takes with the help of the Application.
+
+Where the law does not allow the exclusion or limitation of liability, the
+exclusion or limitation applies to the greatest extent the law allows.
+
+
+11.  REMEDIES AND LEGAL CHALLENGE
+----------------------------------
+
+The Developer takes the protection of this licence seriously. A breach of
+clause 2 or clause 4 — the commercial use of the Application, the sale or
+distribution of it, or the decompiling, reverse engineering or
+modification of it — is an infringement of the Developer's intellectual
+property rights and of this licence.
+
+The Developer may, at the Developer's own discretion and without any
+limitation, pursue any remedy available to them, including:
+
+  a. injunctive relief and an order restraining further use, which the
+     Developer may seek immediately and without proof of special damage;
+  b. damages for the loss caused by the breach, including the value of
+     the unauthorised use, the cost of replacing and re-issuing the
+     Application, and the Developer's reasonable legal costs;
+  c. termination of the licence under clause 8;
+  d. reporting the breach to the host, the payment provider, the
+     marketplace, the registry or the authority that hosts or governs the
+     infringing copy.
+
+Any legal challenge, complaint, notice or claim that the Developer brings
+in respect of a breach of this licence is made in good faith on the
+grounds of this licence, and the User acknowledges that the Developer may
+be required to spend time and money in defending the Application and its
+licence against an unjustified challenge.
+
+
+12.  GENERAL
+--------------
+
+  a. These terms are a contract between the User and the Developer. If any
+     part of them is held unenforceable, the rest continues in force.
+  b. A delay in enforcing a term is not a waiver of it.
+  c. The Developer may change these terms in a later version of the
+     Application. The terms that apply to the User are the ones that
+     accompanied the version the User obtained, unless the Developer
+     publishes updated terms that the User accepts expressly.
+  d. The User may not assign this licence. The Developer may assign it.
+  e. This licence is governed by the laws of India, and the courts of
+     India have exclusive jurisdiction over any dispute that arises out of
+     it, without prejudice to any right the Developer has to bring an
+     action in any other jurisdiction.
+  f. If any provision of this licence is or becomes invalid or
+     unenforceable, it is severed, and the remaining provisions continue
+     in force.
+  g. This licence, together with the "Terms & Legal" screen inside the
+     Application, is the entire agreement between the User and the
+     Developer in relation to the Application, and replaces any earlier
+     arrangement, including the MIT licence that earlier versions of the
+     Application were published under.
+
+
+13.  CONTACT
+-------------
+
+Written permission, and any question about this licence, may be sent to
+the Developer at:
+
+    osdev.admin@gmail.com
+
+That address is where the Developer answers questions about these terms,
+where permission is requested, where a right that the law grants is
+exercised, where a contribution is sent, and where a fault in the
+Application is reported. The same address is shown on the "Terms & Legal"
+screen and on the Diagnostics screen inside the Application.
+
+Permission that is given in writing, by the Developer, for a particular
+use is a licence for that use. Permission is not given for anything else,
+and it does not become a general permission by being given once.
+
 
 ---
 
-Bundled third-party components are licensed separately. See
-`tools/ffmpeg/licenses/THIRD_PARTY_NOTICES.md` and
-`docs/THIRD_PARTY_NOTICES.md`.
+THIRD-PARTY COMPONENTS
+
+The Application uses components that are licensed separately, by their own
+authors and under their own terms — among them yt-dlp, FFmpeg and the
+Python and JavaScript packages it is built from. Those components remain
+under their own licences, and their terms are set out in
+`docs/THIRD_PARTY_NOTICES.md`. The licences of those components are
+unaffected by this licence, and nothing here restricts the use of a
+component that is licensed under its own terms.
+
+THE MARK AND THE SIGNATURE
+
+The VyDrill name, the VyDrill mark, and the "CodedBy:SandeepLohani"
+signature are the property of Sandeep Lohani. They may not be removed or
+altered, and they may not be used to imply an endorsement that does not
+exist.

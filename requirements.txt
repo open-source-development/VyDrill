@@ -1,0 +1,24 @@
+# VyDrill — runtime dependencies.
+#
+# These are the third-party packages the application needs at run time. The
+# launcher installs them into the project's own virtual environment, so the
+# user never installs anything into their system Python.
+#
+# Every one of them is a pure-Python wheel that ships for Windows, macOS and
+# Linux. There is no per-operating-system build and no compiler step.
+
+# The downloader itself.
+yt-dlp>=2025.1.15
+
+# The JavaScript challenge solver yt-dlp needs to unlock the formats of sites
+# such as YouTube. Small, pure Python, and it ships with the application.
+yt-dlp-ejs>=0.8.0
+
+# The native desktop window. It picks the operating system's own web view:
+# WebView2 on Windows, WKWebView on macOS, WebKitGTK on Linux.
+pywebview>=5.0
+
+# FFmpeg and FFprobe, for merging the video and the audio streams and for
+# converting a local file. One pure-Python wheel that selects the right
+# binary for the operating system it runs on.
+static-ffmpeg>=2.5

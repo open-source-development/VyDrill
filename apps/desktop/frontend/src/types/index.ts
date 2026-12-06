@@ -33,6 +33,7 @@ export interface ProtocolError {
   code: string;
   message: string;
   retryable: boolean;
+  status?: number;
   details?: Record<string, unknown>;
   correlation_id?: string;
 }
@@ -81,6 +82,22 @@ export interface MediaInfo {
   subtitles: Record<string, Array<Record<string, string>>>;
 }
 
+/** One candidate returned by the integrated source search. */
+export interface SourceSearchResult {
+  source_key: string;
+  title: string;
+  url: string;
+  adapter_key: string;
+  creator: string | null;
+  description: string | null;
+  duration: number | null;
+  thumbnail: string | null;
+  upload_date: string | null;
+  view_count: number | null;
+  available: boolean;
+  live_status: string | null;
+}
+
 export interface PlaylistEntry {
   source_key: string;
   ordinal: number;
@@ -115,6 +132,7 @@ export interface JobConfig {
   audio_format: string | null;
   audio_bitrate: string | null;
   audio_codec: string | null;
+  audio_enhance: string | null;
   audio_stream_index: number;
   video_codec: string | null;
   video_height: number | null;
@@ -271,6 +289,17 @@ export interface JsRuntimeStatus {
   path: string | null;
   version: string | null;
   error: string | null;
+  /**
+   * Whether yt-dlp's JavaScript challenge solver is installed.
+   *
+   * The solver and the runtime are two halves of the same thing: the runtime
+   * executes the solver. A machine with only one of them fails on YouTube
+   * with "Only images are available for download".
+   */
+  solver_available: boolean;
+  solver_package: string;
+  solver_version: string | null;
+  solver_error: string | null;
 }
 
 export interface AppStatus {
@@ -327,6 +356,13 @@ export interface AppStatus {
 export interface Settings {
   theme: ThemeMode;
   output_dir: string;
+  /**
+   * The operating system's own Downloads folder.
+   *
+   * It is offered as the default, so nobody has to name a destination
+   * before every single download.
+   */
+  default_output_dir?: string;
   download_concurrency: number;
   transcode_concurrency: number;
   filename_template: string;
@@ -344,6 +380,15 @@ export interface Settings {
   write_subtitles: boolean;
   subtitle_languages: string[];
   telemetry: boolean;
+  /**
+   * Whether the user has accepted the VyDrill Educational Use Licence.
+   *
+   * The acceptance is recorded with the settings, so the application can
+   * show when the terms were accepted and which version they were.
+   */
+  legal_terms_accepted?: boolean;
+  /** The version of the licence that was accepted. */
+  legal_terms_version?: string;
 }
 
 export interface ValidationResult {
@@ -385,4 +430,111 @@ export interface JobEvent {
     failed?: number;
     total?: number;
   };
+}
+
+/** How a stream is delivered to the player. */
+export type StreamMode = "proxy" | "live" | "prepare";
+
+/** The lifecycle of one streaming playback session. */
+export type StreamStatus = "preparing" | "ready" | "error";
+
+/** One streaming playback session. */
+export interface StreamSession {
+  session_id: string;
+  url: string;
+  title: string;
+  creator: string | null;
+  thumbnail: string | null;
+  duration: number | null;
+  /**
+   * `proxy` streams straight from the source, `live` writes a fragmented
+   * MP4 as the data arrives, `prepare` waits for the whole merge.
+   */
+  mode: StreamMode;
+  status: StreamStatus;
+  error: string | null;
+  percent: number;
+  format_id: string | null;
+  quality_label: string | null;
+  ext: string;
+  content_type: string;
+  size_bytes: number | null;
+  /**
+   * Where this session's media begins, in seconds from the start of the
+   * source. A session opened at a position — because the quality changed
+   * half-way through — starts there, and the player adds the offset to
+   * every timestamp it shows.
+   */
+  start_seconds: number;
+  /**
+   * The loudness enhancement that was applied to the audio, if any. The
+   * sound was re-encoded on the way past to carry it.
+   */
+  audio_enhance: string | null;
+  /** The rate the audio is carried at, in kbps, when it is re-encoded. */
+  audio_bitrate: string | null;
+  /**
+   * Whether this session carries only the source's audio track. No video is
+   * fetched or decoded, which reduces the data used while the music plays.
+   */
+  audio_only: boolean;
+  /** The bridge path that serves the media bytes. */
+  stream_path: string;
+  created_at: number;
+}
+
+/** The result of deleting a job and the files it left behind. */
+export interface DeleteResult {
+  ok: boolean;
+  job_id?: string;
+  deleted_files?: string[];
+  failed_files?: string[];
+  files_kept?: string[];
+}
+
+/** One tool that VyDrill depends on and that can be updated. */
+export interface UpdatableComponent {
+  /** The identifier the update is asked for: `yt-dlp` or `ffmpeg`. */
+  key: string;
+  /** The name shown on the screen. */
+  label: string;
+  /** The version that is installed, when it is known. */
+  installed: string | null;
+  /** The newest published version, when it could be read. */
+  latest: string | null;
+  /**
+   * Whether a newer version is published. `null` means the check could not
+   * be made — the machine may be offline.
+   */
+  update_available: boolean | null;
+  /** Where the tool was found. */
+  location: string | null;
+  /** A note about the tool, shown under its version. */
+  detail: string | null;
+  /** Whether the tool can be updated from here. */
+  can_update: boolean;
+}
+
+/** The state of every tool that can be updated. */
+export interface UpdaterStatus {
+  components: UpdatableComponent[];
+  /** The interpreter VyDrill runs in. */
+  python: string;
+  /** The environment the interpreter belongs to. */
+  environment: string;
+  /** Whether packages can be installed at all. */
+  can_update: boolean;
+}
+
+/** What an update of one component did. */
+export interface UpdateResult {
+  ok: boolean;
+  component: string;
+  updated: boolean;
+  checked_only?: boolean;
+  before?: string | null;
+  after?: string | null;
+  message?: string;
+  output?: string;
+  status?: UpdatableComponent;
 }

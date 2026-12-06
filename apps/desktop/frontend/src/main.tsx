@@ -1,14 +1,3 @@
-import React from "react";
-import ReactDOM from "react-dom/client";
+import { startApp } from "@/bootstrap";
 
-import { App } from "@/app/App";
-import { ThemeProvider } from "@/themes/ThemeProvider";
-import "@/index.css";
-
-ReactDOM.createRoot(document.getElementById("root")!).render(
-  <React.StrictMode>
-    <ThemeProvider>
-      <App />
-    </ThemeProvider>
-  </React.StrictMode>,
-);
+void startApp();

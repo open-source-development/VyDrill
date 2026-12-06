@@ -76,8 +76,15 @@ def static_dir(tmp_path: Path) -> Path:
     """A minimal built interface."""
     directory = tmp_path / "static"
     (directory / "assets").mkdir(parents=True)
-    (directory / "index.html").write_text("<!doctype html><title>VyDrill</title>", encoding="utf-8")
+    (directory / "index.html").write_text(
+        "<!doctype html><title>VyDrill</title>"
+        "<script>console.log('vydrill');</script>"
+        '<script type="module" src="/assets/app.js"></script>'
+        '<link rel="stylesheet" href="/assets/app.css">',
+        encoding="utf-8",
+    )
     (directory / "assets" / "app.js").write_text("console.log('vydrill');\n", encoding="utf-8")
+    (directory / "assets" / "app.css").write_text("body{margin:0}\n", encoding="utf-8")
     return directory
 
 

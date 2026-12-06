@@ -43,8 +43,36 @@ export function HistoryScreen() {
     }
   };
 
+  /**
+   * Delete a job from VyDrill, keeping the downloaded file.
+   *
+   * This is the way to clean up after a failed download: the partially
+   * fetched bytes are removed too, so they do not sit in the output folder
+   * for ever. A finished download is the user's, so it stays on the disk.
+   */
+  const remove = async (jobId: string) => {
+    const job = jobs.find((entry) => entry.id === jobId);
+    const name = job?.title || "this job";
+    const confirmed = window.confirm(
+      `Delete "${name}" from VyDrill?\n\n` +
+        "The job is removed from VyDrill. The downloaded file is kept on the disk. " +
+        "A partially downloaded file is cleaned up, so it cannot be resumed later.",
+    );
+    if (!confirmed) return;
+
+    setBusy(jobId);
+    try {
+      await api.deleteJob(jobId);
+    } catch {
+      // The list is refreshed below either way.
+    } finally {
+      setBusy(null);
+      void refresh();
+    }
+  };
+
   return (
-    <div className="mx-auto max-w-4xl space-y-4 p-6">
+    <div className="mx-auto max-w-4xl space-y-4 p-4 sm:p-6">
       <Card>
         <CardBody className="flex items-center justify-between gap-4">
           <div>
@@ -79,6 +107,7 @@ export function HistoryScreen() {
                 key={job.id}
                 job={job}
                 onRetry={(id) => void retry(id)}
+                onDelete={(id) => void remove(id)}
                 actions={
                   busy === job.id ? (
                     <span className="pr-1 text-[11px] text-muted">working…</span>

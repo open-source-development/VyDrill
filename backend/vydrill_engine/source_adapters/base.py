@@ -7,7 +7,8 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..domain.models import MediaInfo, PlaylistInfo
+from ..domain.errors import SourceNotSupportedError, VyDrillError
+from ..domain.models import MediaInfo, PlaylistInfo, SourceSearchResult
 
 
 @dataclass(slots=True)
@@ -74,6 +75,33 @@ class SourceAdapter(ABC):
     ) -> PlaylistInfo:
         """Fetch playlist metadata and its ordered entries."""
 
+    def search(
+        self,
+        query: str,
+        *,
+        limit: int = 10,
+        cancel_event: threading.Event | None = None,
+    ) -> list[SourceSearchResult]:
+        """Search the source and return candidate media items.
+
+        Most adapters cannot search without knowing a source-specific query
+        language, so the default reports that search is not supported. A
+        source that does support it overrides this method.
+        """
+        raise SourceNotSupportedError("This source does not support search.")
+
+    def discover_for_playback(
+        self, url: str, *, cancel_event: threading.Event | None = None
+    ) -> MediaInfo:
+        """Return metadata whose stream addresses another program may open.
+
+        A stream is read by FFmpeg or relayed by the bridge, not by the
+        extractor that discovered it, and some sources hand out addresses
+        that only the extractor itself may use. Adapters that know about
+        that override this; the default behaves like :meth:`discover`.
+        """
+        return self.discover(url, cancel_event=cancel_event)
+
     def discover_any(
         self, url: str, *, cancel_event: threading.Event | None = None
     ) -> MediaInfo | PlaylistInfo:
@@ -88,6 +116,21 @@ class SourceAdapter(ABC):
             return self.discover_playlist(url, cancel_event=cancel_event)
         return self.discover(url, cancel_event=cancel_event)
 
+    def discover_related(
+        self, url: str, *, cancel_event: threading.Event | None = None
+    ) -> PlaylistInfo:
+        """Return the videos the source offers as a follow-up to this one.
+
+        A single video has no playlist of its own, so the player needs
+        something else to move on to when it ends. Adapters whose source
+        offers such a list override this; the default says that there is
+        none, which leaves the player where it is.
+        """
+        raise VyDrillError(
+            "This source does not offer a list of videos to move on to.",
+            code="SOURCE_NO_PLAYABLE_STREAM",
+        )
+
     def download_options(self, info: MediaInfo, config: Any) -> dict[str, Any]:
         """Build adapter-specific download options for yt-dlp style engines.
 
@@ -95,9 +138,42 @@ class SourceAdapter(ABC):
         """
         return {}
 
+    def prepare_stream_options(
+        self,
+        *,
+        url: str,
+        format_selector: str,
+        outtmpl: str,
+        merge_format: str = "mp4",
+        on_progress: Any = None,
+        ffmpeg_location: str | None = None,
+    ) -> dict[str, Any]:
+        """Build the options used to fetch and merge a stream for playback.
+
+        Adapters that cannot prepare a stream return an empty mapping, which
+        the streaming service reports as "this source cannot be played back".
+        """
+        return {}
+
     def validate(self, url: str) -> tuple[bool, str | None]:
         """Return ``(ok, reason)`` for a URL without performing network I/O."""
         return True, None
+
+    def challenge_failure_message(self) -> str:
+        """Explain what to do when the source withheld its real streams.
+
+        A source that answers with a storyboard instead of a video has failed
+        a check of its own — usually a JavaScript challenge or a bot check.
+        The message has to name the piece that is missing, otherwise the
+        user is left with "Only images are available for download" and no
+        way forward.
+        """
+        return (
+            "The source returned only still images instead of a video. Its "
+            "JavaScript challenge could not be solved, so the real streams "
+            "were withheld. A JavaScript runtime and the challenge solver are "
+            "both required."
+        )
 
     def is_playlist_url(self, url: str) -> bool:
         """Whether the URL denotes a playlist rather than a single item.
@@ -107,3 +183,14 @@ class SourceAdapter(ABC):
         ``False``, which means "a single item".
         """
         return False
+
+    def playlist_entry_url(self, entry: dict[str, Any]) -> str:
+        """Return the URL one item of a playlist can be opened with.
+
+        The default reads the page URL the source handed out. A source that
+        reports a bare identifier instead of a URL overrides this, so every
+        item of the list can be opened again — and played, and downloaded.
+        """
+        from .translate import playlist_entry_url
+
+        return playlist_entry_url(entry)

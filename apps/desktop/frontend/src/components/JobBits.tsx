@@ -2,21 +2,27 @@
  * Shared feature components: the URL input and the job row.
  */
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
   CircleDashed,
   Clock,
+  FolderOpen,
   Loader2,
   PauseCircle,
   PlayCircle,
   RotateCcw,
+  Trash2,
   XCircle,
 } from "lucide-react";
 
 import { Badge, Button, Progress, cn } from "@/components/ui";
+import { PasteButton } from "@/components/PasteMenu";
+import { usePasteMenu } from "@/hooks/usePasteMenu";
+import { insertAtCaret } from "@/lib/clipboard";
 import { formatDuration, formatEta, formatSpeed, processingModeLabel } from "@/lib/format";
+import { api } from "@/services/ipc";
 import type { Job, JobState } from "@/types";
 
 /** Visual treatment for each job state. Colour is never the only signal. */
@@ -70,6 +76,11 @@ export function UrlInput({
   hint?: string;
 }) {
   const [focused, setFocused] = useState(false);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  // The web view has no context menu of its own, so the right-click menu is
+  // VyDrill's own. The clipboard is read through the engine.
+  const pasteMenu = usePasteMenu();
 
   return (
     <div>
@@ -84,12 +95,14 @@ export function UrlInput({
         )}
       >
         <input
+          ref={inputRef}
           type="url"
           value={value}
           disabled={disabled}
           onChange={(event) => onChange(event.target.value)}
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
+          onContextMenu={(event) => pasteMenu.open(event, onChange)}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !disabled) onSubmit();
           }}
@@ -103,11 +116,19 @@ export function UrlInput({
         {error ? (
           <AlertCircle className="size-4 shrink-0 text-error" aria-label={error} />
         ) : null}
+        <PasteButton
+          disabled={disabled}
+          onPaste={(text) => {
+            const field = inputRef.current;
+            if (field) insertAtCaret(field, text, onChange);
+          }}
+        />
         <Button onClick={onSubmit} disabled={disabled || !value.trim()}>
           {disabled ? <Loader2 className="size-4 animate-spin" aria-hidden /> : null}
           Inspect
         </Button>
       </div>
+      {pasteMenu.menu}
       {error ? (
         <p className="mt-1.5 text-xs text-error">{error}</p>
       ) : hint ? (
@@ -124,6 +145,7 @@ export function JobRow({
   onResume,
   onCancel,
   onRetry,
+  onDelete,
   actions,
 }: {
   job: Job;
@@ -131,10 +153,26 @@ export function JobRow({
   onResume?: (id: string) => void;
   onCancel?: (id: string) => void;
   onRetry?: (id: string) => void;
+  onDelete?: (id: string) => void;
   actions?: React.ReactNode;
 }) {
   const active = job.state === "DOWNLOADING" || job.state === "PROCESSING" || job.state === "VERIFYING";
   const terminal = job.state === "COMPLETED" || job.state === "FAILED" || job.state === "CANCELLED";
+
+  /**
+   * The folder the files were written into.
+   *
+   * A playlist is one job with one child per item, and they all share the
+   * folder the user chose — so one button opens the folder every file went
+   * into, which is what "where did my playlist go" means.
+   */
+  const outputDir = job.config?.output_dir?.trim() || "";
+
+  /** Open the folder in the operating system's file manager. */
+  const openFolder = () => {
+    if (!outputDir) return;
+    void api.reveal(outputDir).catch(() => undefined);
+  };
 
   return (
     <div className="px-4 py-3 transition-colors hover:bg-surface-sunken/50">
@@ -155,10 +193,16 @@ export function JobRow({
               <span>{processingModeLabel(job.config.processing_mode)}</span>
             ) : null}
             {job.config?.container ? <span>{job.config.container.toUpperCase()}</span> : null}
-            {job.config?.output_dir ? (
-              <span className="truncate" title={job.config.output_dir}>
-                {job.config.output_dir}
-              </span>
+            {outputDir ? (
+              <button
+                type="button"
+                onClick={openFolder}
+                title={`Open ${outputDir}`}
+                className="flex min-w-0 items-center gap-1 truncate transition-colors hover:text-text hover:underline"
+              >
+                <FolderOpen className="size-3 shrink-0" aria-hidden />
+                <span className="truncate">{outputDir}</span>
+              </button>
             ) : null}
             {job.attempt_no > 1 ? <span>Attempt {job.attempt_no}</span> : null}
           </div>
@@ -176,6 +220,17 @@ export function JobRow({
 
         <div className="flex shrink-0 items-center gap-1">
           {actions}
+          {outputDir ? (
+            <Button
+              variant="ghost"
+              size="icon"
+              title={`Open ${outputDir}`}
+              aria-label="Open the download folder"
+              onClick={openFolder}
+            >
+              <FolderOpen className="size-4" aria-hidden />
+            </Button>
+          ) : null}
           {onPause && job.state === "DOWNLOADING" ? (
             <Button variant="ghost" size="icon" title="Pause" onClick={() => onPause(job.id)}>
               <PauseCircle className="size-4" aria-hidden />
@@ -196,6 +251,16 @@ export function JobRow({
               <XCircle className="size-4" aria-hidden />
             </Button>
           ) : null}
+          {onDelete && terminal ? (
+            <Button
+              variant="ghost"
+              size="icon"
+              title="Delete this job from VyDrill — the downloaded file is kept on the disk"
+              onClick={() => onDelete(job.id)}
+            >
+              <Trash2 className="size-4 text-error/80" aria-hidden />
+            </Button>
+          ) : null}
         </div>
       </div>
 
@@ -211,9 +276,9 @@ export function JobRow({
         </div>
       ) : null}
 
-      {job.state === "COMPLETED" && job.config ? (
+      {job.state === "COMPLETED" && outputDir ? (
         <p className="mt-1.5 text-[11px] text-muted">
-          Saved to {job.config.output_dir}
+          Saved to {outputDir}
         </p>
       ) : null}
     </div>

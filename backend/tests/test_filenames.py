@@ -6,12 +6,14 @@ import pytest
 
 from vydrill_engine.domain.errors import PathTraversalError
 from vydrill_engine.download.filenames import (
+    STEM_BYTE_BUDGET,
     build_filename,
     ensure_within,
     render_template,
     resolve_collision,
     sanitize_filename,
     split_extension,
+    stem_of,
 )
 
 
@@ -43,7 +45,49 @@ def test_sanitize_strips_path_separators() -> None:
 
 def test_sanitize_truncates_long_names() -> None:
     result = sanitize_filename("a" * 500 + ".mp4")
-    assert len(result) <= 180
+    assert len(result.encode("utf-8")) <= STEM_BYTE_BUDGET + len(".mp4")
+
+
+def test_sanitize_measures_the_budget_in_bytes_not_characters() -> None:
+    """A title in a non-Latin script must not exceed the filesystem limit.
+
+    Every character of this title takes three bytes, so a character-based
+    budget would produce a name three times too long — which is what made
+    long titles fail to download with "File name too long".
+    """
+    title = "日本語" * 300
+    result = sanitize_filename(title)
+    assert len(result.encode("utf-8")) <= STEM_BYTE_BUDGET
+
+
+def test_a_truncated_name_never_splits_a_character() -> None:
+    result = sanitize_filename("🎬" * 300)
+    # Every character is still intact — the cut happened on a boundary.
+    assert result == "🎬" * (STEM_BYTE_BUDGET // 4)
+
+
+def test_the_produced_name_fits_the_filesystem_limit() -> None:
+    """The whole name — including the suffixes the toolchain adds — fits.
+
+    ext4, APFS and NTFS cap one path component at 255 bytes. The engine
+    reserves room for the suffixes yt-dlp and FFmpeg append while a transfer
+    is in flight, so a legal title can never turn into an illegal file.
+    """
+    title = "a" * 400 + " " + "🎬" * 100
+    name = build_filename("{title}.{ext}", title=title, ext="mp4")
+    assert len(name.encode("utf-8")) <= 255
+
+    # What yt-dlp writes while the transfer is running.
+    intermediate = f"{stem_of(name)}.f137.mp4.part"
+    assert len(intermediate.encode("utf-8")) <= 255
+
+
+def test_the_collision_number_stays_inside_the_budget() -> None:
+    stem = "b" * (STEM_BYTE_BUDGET + 20)
+    name = f"{stem}.mp4"
+    numbered = resolve_collision("/nonexistent-directory-for-this-test", name, "auto-number")
+    # Nothing exists in that directory, so the first candidate is returned.
+    assert len(numbered[0].name.encode("utf-8")) <= 255
 
 
 def test_sanitize_preserves_unicode() -> None:

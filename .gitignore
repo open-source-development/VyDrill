@@ -58,7 +58,19 @@ tools/ffmpeg/binaries/*/bin/
 
 # --- Build output ---
 /apps/desktop/frontend/dist/
-/apps/desktop/shell/vydrill_desktop/static/
+/apps/Mobile_apk/.build/
+/apps/Mobile_apk/signing/
+# The compiled interface IS tracked, unlike the other build output.
+#
+# It is the one thing that lets a user run VyDrill with nothing but Python
+# installed: launcher.py creates the environment and starts the application,
+# and the application serves the interface from this directory. A checkout
+# without it would open an empty window on a machine that has no Node.js.
+#
+# Rebuild it with:
+#   npm --prefix apps/desktop/frontend run build
+#   backend/.venv/bin/python build/scripts/build_ui.py
+!/apps/desktop/shell/vydrill_desktop/static/
 # The distribution artefacts (wheel, source distribution, portable bundle) are
 # release assets, not source: they are built by build/scripts/build_distribution.py
 # and published as release attachments (architecture §10.3, §20.1).
@@ -109,3 +121,39 @@ desktop.ini
 !.env.example
 *.pem
 *.key
+# The signing material itself never enters the repository: the private keys
+# would let anyone sign an artefact as VyDrill.
+*.pfx
+*.p12
+*.jks
+*.keystore
+# The armored GPG *public* key is tracked — it is what a downloaded
+# installer is verified against.
+!certs/vydrill-release-signing-key.asc
+
+# --- Installer build state ---
+# The build virtualenvs and the staged bundles are build state, not source.
+# They run to tens of gigabytes and are recreated by the build scripts.
+/build-venv/
+/build-venv-i386/
+/build/installers/
+/build/runtime-cache/
+
+# The release artefacts are published as release assets, not committed
+# (architecture §10.3, §20.1 — the same rule as /dist/ above).  They stay in
+# apps/installers/ on the build machine, and their SHA-256 sums are recorded
+# in BUILD_STATUS.md.
+/apps/installers/
+
+# The Vite builds of the legacy interface are build output.  The compiled
+# interface that is actually shipped lives in
+# apps/desktop/shell/vydrill_desktop/static/ and *is* tracked.
+/apps/desktop/frontend/dist-legacy/
+/apps/desktop/frontend/dist-legacy-youtube/
+/apps/desktop/frontend/dist-youtube/
+
+# The Android release artefacts are release assets; the recipe sources beside
+# them (python/, java/, p4a-recipes/) are tracked.
+/apps/Mobile_apk/*.apk
+/apps/Mobile_apk/SHA256SUMS
+/apps/Mobile_apk/SHA256SUMS-*

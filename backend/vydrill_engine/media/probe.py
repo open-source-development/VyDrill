@@ -14,6 +14,7 @@ from typing import Any
 from ..domain.errors import CorruptMediaError, MediaError
 from ..domain.models import MediaProbe
 from ..platform.binaries import BinaryManager
+from ..platform.text_output import TOOL_OUTPUT_ENCODING, TOOL_OUTPUT_ERRORS
 
 
 class MediaProbeService:
@@ -46,7 +47,12 @@ class MediaProbeService:
 
         try:
             result = subprocess.run(
-                args, capture_output=True, text=True, timeout=timeout, check=False
+                args,
+                capture_output=True,
+                encoding=TOOL_OUTPUT_ENCODING,
+                errors=TOOL_OUTPUT_ERRORS,
+                timeout=timeout,
+                check=False,
             )
         except subprocess.TimeoutExpired as exc:
             raise MediaError(f"FFprobe timed out reading {target}") from exc
@@ -81,6 +87,7 @@ class MediaProbeService:
                 "codec_name": stream.get("codec_name"),
                 "codec_long_name": stream.get("codec_long_name"),
                 "profile": stream.get("profile"),
+                "pixel_format": stream.get("pix_fmt"),
                 "width": stream.get("width"),
                 "height": stream.get("height"),
                 "fps": _parse_fraction(stream.get("avg_frame_rate") or stream.get("r_frame_rate")),

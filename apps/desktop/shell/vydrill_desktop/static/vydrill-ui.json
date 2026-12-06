@@ -1,0 +1,88 @@
+{
+  "app": "VyDrill",
+  "mode": "full",
+  "version": "1.0.0",
+  "built_at": "2026-11-23T15:35:11.855470+00:00",
+  "files": [
+    {
+      "path": "assets/index-BUsYIUsv.js",
+      "size": 458600,
+      "sha256": "5c9b7c87836e737994d7f80c813fa449e63fddedff63515bc32dfbb55e9873fa"
+    },
+    {
+      "path": "assets/index-DoojjH-f.css",
+      "size": 68895,
+      "sha256": "3e75ba2c425526496427ad3bf7227a09ab608ebe9650216caa5d6569980551c8"
+    },
+    {
+      "path": "icon.png",
+      "size": 36465,
+      "sha256": "69a6a2b3fce87aa223e279eb98260a0817c1a2d539df42cf08fdffd8e0070f50"
+    },
+    {
+      "path": "index.html",
+      "size": 1096,
+      "sha256": "b2addaa2bf17e0da4928fd12ac62b056492d98979ede6755b3ab21e2d44f3941"
+    },
+    {
+      "path": "legacy/assets/index-legacy-legacy-CmuX9sWC.js",
+      "size": 584743,
+      "sha256": "ee1a0d21d303e441630cf2c764dfaebf0b6ebefd3374ab563ad212d84327f4a4"
+    },
+    {
+      "path": "legacy/assets/polyfills-legacy-CihBKziU.js",
+      "size": 170356,
+      "sha256": "1fd7d75c8123f810bc9ce75c066ce5b195d6a9817bc6b43b9723bf84494c53a1"
+    },
+    {
+      "path": "legacy/icon.png",
+      "size": 36465,
+      "sha256": "69a6a2b3fce87aa223e279eb98260a0817c1a2d539df42cf08fdffd8e0070f50"
+    },
+    {
+      "path": "legacy/index.html",
+      "size": 1239,
+      "sha256": "c058b081834c7e58644141e90a889cdc3aa53a4cafa4f17fe1670e7ecc9c23cb"
+    },
+    {
+      "path": "legacy/logo-dark.png",
+      "size": 97333,
+      "sha256": "a0c8d0552d8a79548937ca4bd26c04106b59302eed581b02a9e30ab3628dea3d"
+    },
+    {
+      "path": "legacy/logo-light.png",
+      "size": 87614,
+      "sha256": "21bcc76a8d92277d82bd7da2476d6a73d5ac51a10ce4d7bfc1d718bdafd85fba"
+    },
+    {
+      "path": "legacy/mark-dark.png",
+      "size": 60914,
+      "sha256": "499076f88a3089e7e676cd54e6b11bc5dea60b664ab7af2671bee0fa56ab0d80"
+    },
+    {
+      "path": "legacy/mark-light.png",
+      "size": 50741,
+      "sha256": "1640bc9a62d79e773f65b3176eec31d230b46c3ce9eaf6f38714e1db1a99b6b6"
+    },
+    {
+      "path": "logo-dark.png",
+      "size": 97333,
+      "sha256": "a0c8d0552d8a79548937ca4bd26c04106b59302eed581b02a9e30ab3628dea3d"
+    },
+    {
+      "path": "logo-light.png",
+      "size": 87614,
+      "sha256": "21bcc76a8d92277d82bd7da2476d6a73d5ac51a10ce4d7bfc1d718bdafd85fba"
+    },
+    {
+      "path": "mark-dark.png",
+      "size": 60914,
+      "sha256": "499076f88a3089e7e676cd54e6b11bc5dea60b664ab7af2671bee0fa56ab0d80"
+    },
+    {
+      "path": "mark-light.png",
+      "size": 50741,
+      "sha256": "1640bc9a62d79e773f65b3176eec31d230b46c3ce9eaf6f38714e1db1a99b6b6"
+    }
+  ]
+}

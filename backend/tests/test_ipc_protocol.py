@@ -114,6 +114,40 @@ def test_channel_send_error() -> None:
     assert written["ok"] is False
 
 
+def test_a_frame_with_a_character_the_locale_cannot_write_is_still_written() -> None:
+    """A title may carry any character, so the frame is always UTF-8.
+
+    The standard streams of a Windows process are opened with the locale
+    codec, and a frame carrying a character that codec cannot represent would
+    fail to be written at all — the host would then wait for an answer that
+    never comes.
+    """
+    writer = io.StringIO()
+    channel = Channel(reader=io.StringIO(""), writer=writer)
+    channel.send_response(
+        Response(request_id="r1", ok=True, payload={"title": "日本語 — café 🎬"})
+    )
+    written = json.loads(writer.getvalue())
+    assert written["payload"]["title"] == "日本語 — café 🎬"
+
+
+def test_the_standard_streams_are_reconfigured_as_utf8() -> None:
+    """The real standard streams are switched to UTF-8 when the channel opens."""
+    import sys
+
+    channel = Channel()
+    assert channel.writer.encoding.lower().replace("-", "") == "utf8"
+    assert channel.reader.encoding.lower().replace("-", "") == "utf8"
+    # Leave the process the way it was found.
+    for stream in (sys.stdin, sys.stdout):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(encoding=None, errors=None)
+            except (ValueError, OSError):
+                pass
+
+
 def test_request_from_dict_defaults() -> None:
     request = Request.from_dict({"type": "ping"})
     assert request.request_id == ""

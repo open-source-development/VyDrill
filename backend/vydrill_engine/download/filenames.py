@@ -19,6 +19,32 @@ from ..domain.errors import PathTraversalError
 #: Characters that are illegal in filenames on at least one supported OS.
 _ILLEGAL_CHARS = re.compile(r'[<>:"|?*\x00-\x1f\x7f]')
 
+#: The longest a single path component may be, in **bytes**.
+#:
+#: ext4, APFS and NTFS all cap one file name at 255 bytes. The limit counts
+#: bytes and not characters, so a title written in a non-Latin script — or one
+#: full of emoji — uses two to four bytes per character and reaches the cap
+#: far sooner than its length suggests. Counting characters is what made very
+#: long titles fail to download with "File name too long".
+MAX_COMPONENT_BYTES = 255
+
+#: Bytes kept in reserve for the suffixes the toolchain appends to the stem
+#: while a transfer is in flight:
+#:
+#: * yt-dlp writes ``<stem>.f137.mp4``, ``<stem>.mp4.part`` and ``<stem>.ytdl``;
+#: * the engine writes ``<stem> (converted).mp4`` and ``<stem> (transcoded).mp4``;
+#: * collision handling writes ``<stem> (1).mp4``.
+#:
+#: Reserving the space up front is what keeps a long-but-legal title from
+#: turning into an illegal intermediate name.
+SUFFIX_RESERVE_BYTES = 40
+
+#: The longest an extension is allowed to be.
+MAX_EXTENSION_BYTES = 12
+
+#: The budget for the stem of a produced file name, in bytes.
+STEM_BYTE_BUDGET = MAX_COMPONENT_BYTES - SUFFIX_RESERVE_BYTES - MAX_EXTENSION_BYTES
+
 #: Windows reserved device names (case-insensitive, with or without extension).
 _RESERVED_NAMES = {
     "CON",
@@ -53,16 +79,38 @@ _TEMPLATE_RE = re.compile(r"\{([a-z_]+)(?::([^{}]*))?\}")
 _SAFE_FORMAT_RE = re.compile(r"^(?:0\d{1,4}d|0\d{1,4}|d|,|\d{1,4})$")
 
 
-def sanitize_filename(name: str, *, max_length: int = 180, replacement: str = "_") -> str:
+def truncate_utf8(text: str, max_bytes: int) -> str:
+    """Truncate ``text`` so that it encodes to at most ``max_bytes`` bytes.
+
+    The cut never splits a character: a multi-byte sequence that would be cut
+    in half is dropped rather than left as an invalid fragment.
+    """
+    if max_bytes <= 0:
+        return ""
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    return encoded[:max_bytes].decode("utf-8", errors="ignore")
+
+
+def sanitize_filename(
+    name: str,
+    *,
+    max_bytes: int = STEM_BYTE_BUDGET,
+    replacement: str = "_",
+) -> str:
     """Return a filesystem-safe version of ``name``.
 
     Args:
         name: The raw name, typically source metadata.
-        max_length: Maximum length of the returned stem (excluding extension).
+        max_bytes: Maximum length of the returned **stem** in UTF-8 bytes. The
+            extension is added on top of this budget, and the toolchain's own
+            suffixes are reserved separately (see :data:`SUFFIX_RESERVE_BYTES`).
         replacement: Character used to replace illegal characters.
 
     Returns:
-        A sanitised filename stem with no path separators or traversal.
+        A sanitised filename stem with no path separators or traversal, short
+        enough for every supported filesystem to accept it.
     """
     if not name:
         return "untitled"
@@ -88,13 +136,12 @@ def sanitize_filename(name: str, *, max_length: int = 180, replacement: str = "_
     if (dot and stem.upper() in _RESERVED_NAMES) or name.upper().split(".")[0] in _RESERVED_NAMES:
         name = f"{replacement}{name}"
 
-    if len(name) > max_length:
-        stem, dot, ext = name.rpartition(".")
-        if dot and len(ext) <= 10:
-            keep = max(1, max_length - len(ext) - 1)
-            name = f"{stem[:keep]}.{ext}"
-        else:
-            name = name[:max_length]
+    # Truncate the stem by bytes, never by characters.
+    stem, dot, ext = name.rpartition(".")
+    if dot and 0 < len(ext) <= MAX_EXTENSION_BYTES and ext.isalnum():
+        name = f"{truncate_utf8(stem, max_bytes)}.{ext}"
+    else:
+        name = truncate_utf8(name, max_bytes)
 
     return name or "untitled"
 
@@ -102,9 +149,19 @@ def sanitize_filename(name: str, *, max_length: int = 180, replacement: str = "_
 def split_extension(name: str) -> tuple[str, str]:
     """Split a filename into ``(stem, extension)`` without the dot."""
     stem, dot, ext = name.rpartition(".")
-    if not dot or len(ext) > 10 or not ext.isalnum():
+    if not dot or len(ext) > MAX_EXTENSION_BYTES or not ext.isalnum():
         return name, ""
     return stem, ext.lower()
+
+
+def stem_of(filename: str) -> str:
+    """Return the stem of ``filename`` — the name without its extension.
+
+    Only the final extension is removed, so a title that contains dots
+    ("Episode 1.2.3") keeps all of its own dots.
+    """
+    stem, ext = split_extension(filename)
+    return stem if ext else filename
 
 
 def render_template(
@@ -187,7 +244,10 @@ def build_filename(
         "uploader": creator,
     }
     stem = render_template(template, values, fallback=sanitize_filename(title))
-    extension = (ext or "").lstrip(".").lower()
+    # The stem is the part that has to survive the suffixes the toolchain
+    # appends, so it is measured against the byte budget one final time.
+    stem = truncate_utf8(stem, STEM_BYTE_BUDGET)
+    extension = (ext or "").lstrip(".").lower()[:MAX_EXTENSION_BYTES]
     if not extension:
         return stem
     return f"{stem}.{extension}"
@@ -232,7 +292,11 @@ def resolve_collision(
     # caller decides whether to prompt the user before using it.
     stem, ext = split_extension(filename)
     for index in range(1, 1000):
-        numbered = f"{stem} ({index}).{ext}" if ext else f"{stem} ({index})"
+        suffix = f" ({index})"
+        # The suffix has to fit inside the byte budget too, so the stem is
+        # shortened by exactly as much as the suffix adds.
+        numbered_stem = truncate_utf8(stem, max(1, STEM_BYTE_BUDGET - len(suffix)))
+        numbered = f"{numbered_stem}{suffix}.{ext}" if ext else f"{numbered_stem}{suffix}"
         alternative = base / numbered
         if not alternative.exists():
             return alternative, False

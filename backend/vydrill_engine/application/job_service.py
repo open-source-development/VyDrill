@@ -32,16 +32,22 @@ from ..domain.models import (
     PlaylistInfo,
     ProcessingMode,
 )
-from ..download.filenames import build_filename, ensure_within, resolve_collision
+from ..download.filenames import (
+    build_filename,
+    ensure_within,
+    resolve_collision,
+    stem_of,
+)
 from ..media.capabilities import CapabilitySnapshot
 from ..media.formats import (
+    AUDIO_CODECS,
     AUDIO_OUTPUT_FORMATS,
     VIDEO_CONTAINERS,
     resolve_audio_encoder,
     resolve_encoder,
 )
 from ..media.probe import MediaProbeService
-from ..media.process import MediaProcessService
+from ..media.process import MediaProcessService, audio_filter_for
 from ..media.verify import OutputVerifier
 from ..persistence.repositories import (
     JobRepository,
@@ -49,6 +55,7 @@ from ..persistence.repositories import (
     OutputRepository,
 )
 from ..platform.binaries import BinaryManager
+from ..platform.paths import default_download_dir, detect_platform
 from ..source_adapters.base import SourceAdapter
 from ..source_adapters.registry import SourceRegistry
 from .profiles import Profile
@@ -444,6 +451,13 @@ class JobService:
         # Resolve the concrete file name and destination.
         output_path = self._resolve_output_path(job, info, config)
 
+        # Remember where the file is going. The name is built from the
+        # *source's* title, which is not necessarily the title the job
+        # carries — the user may have supplied one, and the naming template
+        # may not even use it. Recording the resolved path is what lets
+        # "delete" find the leftovers of a failed transfer later.
+        self._record_output_path(job, config, output_path)
+
         # Download.
         self._emit(job.id, "job.progress", {"percent": 0.0, "phase": "downloading"})
         produced_path = self._download(adapter, info, config, output_path, job, cancel_event)
@@ -453,7 +467,9 @@ class JobService:
             return
 
         # Post-process / remux when the requested container differs.
-        final_path = self._post_process(job, info, config, produced_path, cancel_event)
+        final_path = self._post_process(
+            job, info, config, produced_path, cancel_event, planned_path=output_path
+        )
 
         if cancel_event.is_set():
             self._set_state(job, JobState.CANCELLED)
@@ -487,6 +503,7 @@ class JobService:
         )
         self.outputs.create(output)
         self.library.index(output, info.title)
+        self._export_android_output(final_path, job.id)
 
         self._set_state(job, JobState.COMPLETED)
         self.jobs.update_progress(job.id, 100.0, None, None)
@@ -503,9 +520,66 @@ class JobService:
 
     # -- output path --------------------------------------------------------
 
+    def _record_output_path(self, job: Job, config: JobConfig, path: Path) -> None:
+        """Persist the path a job is going to write to.
+
+        The path is stored in the job's own configuration, so it survives a
+        restart and is available to :meth:`delete` even when the transfer
+        failed and no output row was ever written.
+        """
+        existing = config.extra.get("output_path")
+        if existing == str(path):
+            return
+        config.extra["output_path"] = str(path)
+        try:
+            self.jobs.update_config(job.id, config)
+        except Exception:  # pragma: no cover - defensive
+            logger.warning(
+                "could not record the output path",
+                extra={"component": "jobs", "correlation_id": job.id},
+            )
+
+    def _export_android_output(self, path: Path, job_id: str) -> None:
+        """Copy a finished Android output into user-visible storage.
+
+        The app-owned copy remains the source of truth for the library and
+        verifier.  The copy in Downloads (or a Storage Access Framework
+        folder chosen by the user) is what other Android applications can
+        open.  Export is best-effort: a denied or unavailable destination
+        must not discard a media file that was already produced successfully.
+        """
+        if detect_platform() != "android":
+            return
+        try:
+            from ..platform.android import export_completed_file
+
+            exported = export_completed_file(path)
+            if exported:
+                self._emit(
+                    job_id,
+                    "job.exported",
+                    {"path": str(path), "exported_path": exported},
+                )
+        except Exception as exc:  # pragma: no cover - depends on Android OS policy
+            logger.warning(
+                "could not export the completed output to Android storage",
+                extra={"component": "jobs", "correlation_id": job_id, "error": str(exc)},
+            )
+            self._emit(
+                job_id,
+                "job.export_failed",
+                {"path": str(path), "error": str(exc)},
+            )
+
     def _resolve_output_path(self, job: Job, info: MediaInfo, config: JobConfig) -> Path:
         """Compute the destination path, applying the naming template."""
-        output_dir = Path(config.output_dir).expanduser().resolve()
+        # A job that names no destination goes to the operating system's own
+        # Downloads folder. An empty path would otherwise mean "the folder
+        # the application happens to be started in", which is never what the
+        # user meant.
+        chosen = (config.output_dir or "").strip()
+        output_dir = Path(chosen).expanduser() if chosen else default_download_dir()
+        output_dir = output_dir.resolve()
         output_dir.mkdir(parents=True, exist_ok=True)
 
         ext = config.container or self._guess_extension(info, config)
@@ -631,6 +705,13 @@ class JobService:
 
     # -- retrieval ----------------------------------------------------------
 
+    def _ffmpeg_location(self) -> str | None:
+        """Return the exact FFmpeg executable for yt-dlp, when it is known."""
+        try:
+            return str(self.binaries.ffmpeg_path())
+        except VyDrillError:
+            return None
+
     def _download(
         self,
         adapter: SourceAdapter,
@@ -658,7 +739,9 @@ class JobService:
         opts = adapter.download_options(info, config)
         opts.update(
             {
-                "outtmpl": str(output_path.with_suffix("")) + ".%(ext)s",
+                # The stem is built from the file name rather than derived from
+                # the path, so a title that contains dots keeps all of them.
+                "outtmpl": str(output_path.parent / stem_of(output_path.name)) + ".%(ext)s",
                 "progress_hooks": [self._progress_hook(job)],
                 "postprocessor_hooks": [self._postprocessor_hook(job)],
                 "overwrites": True,
@@ -676,12 +759,13 @@ class JobService:
             }
         )
 
-        # Point yt-dlp at our resolved FFmpeg so bundled binaries are used.
-        try:
-            ffmpeg_path = self.binaries.ffmpeg_path()
-            opts["ffmpeg_location"] = str(Path(ffmpeg_path).parent)
-        except VyDrillError:
-            pass  # yt-dlp will fall back to its own resolution
+        # Point yt-dlp at the exact resolved FFmpeg executable.  Passing the
+        # file rather than its folder is essential for Android's packaged
+        # ``libffmpegbin.so``: yt-dlp derives ``libffprobebin.so`` from the
+        # same name and can therefore find FFprobe beside it.
+        ffmpeg_location = self._ffmpeg_location()
+        if ffmpeg_location:
+            opts["ffmpeg_location"] = ffmpeg_location
 
         if config.limit_rate:
             opts["ratelimit"] = _rate_bytes(config.limit_rate)
@@ -698,7 +782,16 @@ class JobService:
                 raise MediaProcessError(
                     "Download cancelled.", code="MEDIA_PROCESS_CANCELLED"
                 ) from exc
-            raise _as_source_error(exc) from exc
+            error = _as_source_error(exc)
+            if error.code == "SOURCE_CHALLENGE_FAILED":
+                # The generic text names the symptom; the adapter's message
+                # names the piece that is actually missing on this machine.
+                error = SourceError(
+                    adapter.challenge_failure_message(),
+                    code="SOURCE_CHALLENGE_FAILED",
+                    retryable=True,
+                )
+            raise error from exc
 
         if cancel_event.is_set():
             raise MediaProcessError("Download cancelled.", code="MEDIA_PROCESS_CANCELLED")
@@ -765,6 +858,7 @@ class JobService:
         cancel_event: threading.Event,
         *,
         destination: Path | None = None,
+        planned_path: Path | None = None,
     ) -> Path:
         """Apply the requested processing mode to the retrieved file.
 
@@ -778,14 +872,29 @@ class JobService:
             destination: Where the processed file must be written. ``None``
                 keeps the file beside its source, which is what a download
                 needs; a conversion passes the path the user chose.
+            planned_path: The name the download was given. The result is
+                written under that name, so that a download whose sound was
+                improved still arrives as the file the user asked for.
         """
         mode = config.processing_mode
 
         if mode in (ProcessingMode.DIRECT, ProcessingMode.MERGE):
-            return output_path
+            # The file is ready as it is — unless the audio was asked to be
+            # levelled or carried at a different rate, which takes one more
+            # pass over the audio alone.
+            return self._maybe_enhance_audio(
+                job, info, config, output_path, cancel_event, final_path=planned_path
+            )
         if mode == ProcessingMode.REMUX:
-            return self._remux(
+            remuxed = self._remux(
                 job, info, config, output_path, cancel_event, destination=destination
+            )
+            # A remux copies the streams, but the user may have asked for the
+            # sound to be levelled or carried at a higher rate as well. That
+            # needs the audio to be encoded again, so it takes one more pass
+            # over the audio alone.
+            return self._maybe_enhance_audio(
+                job, info, config, remuxed, cancel_event, final_path=planned_path
             )
         if mode == ProcessingMode.TRANSCODE:
             return self._transcode(
@@ -834,6 +943,7 @@ class JobService:
         failure_message: str,
         allowed_root: Path | None = None,
         delete_source: bool = True,
+        keep_source_on_failure: bool = False,
     ) -> Path:
         """Run one FFmpeg pass, replacing ``source`` with ``target``.
 
@@ -843,36 +953,193 @@ class JobService:
             delete_source: Whether the source may be removed afterwards. A
                 download may delete its intermediate file; a conversion must
                 never delete the user's own file.
+            keep_source_on_failure: Whether the source survives a failure.
+                The sound of a download is improved in a second pass, and
+                that pass must not take the download away with it when it
+                does not work: the file the user asked for is worth more
+                than the sound they hoped for.
         """
         self._set_state(job, JobState.PROCESSING)
         ensure_within(allowed_root if allowed_root is not None else source.parent, target)
+
+        # The progress is written to the job record as well as announced,
+        # and the writing is throttled: the queue reads the record, so a
+        # job that is only announced would sit at zero percent there and
+        # look as though it had hung.
+        last_update = [0.0]
+
+        def report(percent: float, speed: float | None, eta: float | None) -> None:
+            now = time.monotonic()
+            if now - last_update[0] >= 0.25 or percent >= 100.0:
+                last_update[0] = now
+                self.jobs.update_progress(job.id, percent, speed, eta)
+            self._emit(
+                job.id,
+                "job.progress",
+                {"percent": percent, "speed": speed, "eta": eta, "phase": "processing"},
+            )
+
         try:
             result = self.processor.run(
                 args,
                 cancel_event=cancel_event,
                 total_duration=info_duration,
-                progress=lambda p, s, e: self._emit(
-                    job.id,
-                    "job.progress",
-                    {"percent": p, "speed": s, "eta": e, "phase": "processing"},
-                ),
+                progress=report,
             )
         except VyDrillError:
-            if delete_source and source.exists():
+            if delete_source and not keep_source_on_failure and source.exists():
                 source.unlink(missing_ok=True)
             raise
 
         if not result.ok or not target.exists():
-            if delete_source and source.exists():
+            if delete_source and not keep_source_on_failure and source.exists():
                 source.unlink(missing_ok=True)
+            reason = _ffmpeg_reason(result.stderr)
             raise MediaProcessError(
-                failure_message,
+                failure_message + (f" — {reason}" if reason else ""),
                 details={"stderr": result.stderr[-800:]},
             )
 
         if delete_source:
             source.unlink(missing_ok=True)
         return target
+
+    def _maybe_enhance_audio(
+        self,
+        job: Job,
+        info: MediaInfo,
+        config: JobConfig,
+        produced: Path,
+        cancel_event: threading.Event,
+        *,
+        final_path: Path | None = None,
+    ) -> Path:
+        """Level and re-rate the audio of a downloaded file, when asked to.
+
+        A download is written exactly as the source delivered it, which is
+        the right thing to do by default: re-encoding costs time and loses
+        a little quality. But a person who asks for the audio to be levelled
+        or carried at 320 kbps wants a better-sounding file, and the source
+        rarely offers one — most streams are at 128 or 160 kbps.
+
+        Only the audio is touched. The picture is copied over byte for byte,
+        so nothing is lost where nothing was asked to change.
+
+        The sound is **re-encoded** for this, because it has to be: a copied
+        stream cannot be filtered and cannot be carried at a different rate,
+        and FFmpeg refuses the combination outright — *"Filtering and
+        streamcopy cannot be used together"*. The encoder is therefore
+        chosen here rather than taken from the request: the codec the
+        interface offers for a video download is "copy", which is right for
+        everything else and impossible here.
+
+        The result is written under the name the download was given, so that
+        improving the sound does not rename the file behind the user's back.
+        """
+        enhance = config.audio_enhance
+        bitrate = (config.audio_bitrate or "").strip()
+        if not enhance and not bitrate:
+            return produced
+
+        audio_filter = _audio_filter(enhance)
+        encoder = self._enhancement_audio_encoder(config, produced.suffix.lstrip(".").lower())
+        target, move_after = self._enhancement_target(produced, final_path)
+        args = self.processor.build_audio_enhance_args(
+            self.binaries.ffmpeg_path(),
+            str(produced),
+            str(target),
+            audio_codec=encoder,
+            audio_bitrate=bitrate or None,
+            audio_filter=audio_filter,
+            audio_sample_rate=self._source_audio_sample_rate(produced),
+        )
+        result = self._run_ffmpeg(
+            job,
+            args,
+            source=produced,
+            target=target,
+            info_duration=info.duration,
+            cancel_event=cancel_event,
+            failure_message="FFmpeg could not improve the audio of the download.",
+            allowed_root=Path(config.output_dir).expanduser() if config.output_dir else produced.parent,
+            delete_source=True,
+            keep_source_on_failure=True,
+        )
+        if move_after is not None:
+            # The result was written beside the file and is now moved into
+            # the place the user asked for.
+            move_after.parent.mkdir(parents=True, exist_ok=True)
+            result.replace(move_after)
+            return move_after
+        return result
+
+    def _enhancement_target(
+        self, produced: Path, final_path: Path | None
+    ) -> tuple[Path, Path | None]:
+        """Return where the improved file is written, and where it belongs.
+
+        FFmpeg cannot read and write the same file, so when the result is
+        to take the place of the file that was retrieved, it is written
+        beside it under a working name and moved into place afterwards. The
+        user still gets the file they asked for, under the name they gave
+        it.
+        """
+        if final_path is None:
+            return self._processing_target(produced, produced.suffix.lstrip(".") or "mp4"), None
+        try:
+            same_file = final_path.resolve() == produced.resolve()
+        except OSError:  # pragma: no cover - defensive
+            same_file = False
+        if not same_file:
+            return final_path, None
+        working = final_path.with_name(f"{final_path.stem}.vydrill-improving{final_path.suffix}")
+        return working, final_path
+
+    def _enhancement_audio_encoder(self, config: JobConfig, container: str) -> str:
+        """Return the encoder to use when the sound has to be re-encoded.
+
+        A named codec is honoured — the user chose it. "Copy" is not a
+        choice that can be honoured here, because a copied stream cannot be
+        filtered and cannot be carried at another rate, so the codec the
+        **container** prefers is used instead: AAC for the MP4 family, which
+        is what the interface promises and what a stream uses, and Opus for
+        WebM, which cannot carry AAC at all.
+        """
+        named = (config.audio_codec or "").strip().lower()
+        if named and named != "copy":
+            encoder = self._resolve_audio_encoder(self.capabilities, named)
+            return encoder or "aac"
+
+        preferences = _AUDIO_CODEC_FOR_CONTAINER.get(container, ("aac",))
+        for key in preferences:
+            spec = next((c for c in AUDIO_CODECS if c["key"] == key), None)
+            if spec is None:
+                continue
+            encoder = resolve_encoder(self.capabilities, list(spec["encoders"]))
+            if encoder:
+                return encoder
+        # The build carries none of the preferred encoders. AAC is the one
+        # every MP4 player understands, and FFmpeg will say so plainly if
+        # even that is missing.
+        return "aac"
+
+    def _source_audio_sample_rate(self, produced: Path) -> int | None:
+        """Return the rate the audio of a file is carried at.
+
+        The loudness filter leaves its output at the very high rate it
+        measures the true peak at, so the rate has to be put back
+        explicitly — otherwise the file carries audio at twice the rate it
+        had, which costs bandwidth and adds nothing.
+        """
+        try:
+            probe = self.probe.probe(str(produced))
+        except Exception:  # pragma: no cover - defensive
+            return None
+        for stream in probe.audio_streams:
+            rate = stream.get("sample_rate")
+            if isinstance(rate, int) and rate > 0:
+                return rate
+        return None
 
     def _remux(
         self,
@@ -885,16 +1152,34 @@ class JobService:
         destination: Path | None = None,
         delete_source: bool = True,
     ) -> Path:
-        """Copy the streams into another container without re-encoding."""
+        """Copy the streams into another container without re-encoding.
+
+        A **download** that already carries the requested container needs no
+        copy at all, so the file is handed back untouched. A **conversion**
+        is different: the user named a folder to write into, and that folder
+        has to receive a file even when the container does not change.
+        """
         requested = (config.container or "").lower().lstrip(".")
-        if not requested or not produced.exists():
+        if not produced.exists():
             return produced
-        if produced.suffix.lower().lstrip(".") == requested:
+        if destination is None and (
+            not requested or produced.suffix.lower().lstrip(".") == requested
+        ):
+            # A **download** that already carries the requested container
+            # needs no copy at all, so the file is handed back untouched.
+            # A download that named no container at all is handed back as
+            # it came.
             return produced
 
-        self._assert_container_compatible(produced, requested)
+        # A **conversion** is different: the user named a folder to write
+        # into, and that folder has to receive a file even when the
+        # container does not change. So the source's own container is used
+        # when none was named.
+        container = requested or produced.suffix.lower().lstrip(".") or "mp4"
 
-        target = self._processing_target(produced, requested, destination=destination)
+        self._assert_container_compatible(produced, container)
+
+        target = self._processing_target(produced, container, destination=destination)
         args = self.processor.build_remux_args(
             self.binaries.ffmpeg_path(), str(produced), str(target)
         )
@@ -905,7 +1190,7 @@ class JobService:
             target=target,
             info_duration=info.duration,
             cancel_event=cancel_event,
-            failure_message=f"FFmpeg could not copy the streams into a {requested} container.",
+            failure_message=f"FFmpeg could not copy the streams into a {container} container.",
             allowed_root=Path(config.output_dir).expanduser(),
             delete_source=delete_source,
         )
@@ -925,6 +1210,20 @@ class JobService:
         container = (config.container or produced.suffix.lstrip(".")).lower()
         codec_key = (config.video_codec or "copy").lower()
 
+        if codec_key == "copy" and any(
+            (config.video_height, config.fps, config.video_bitrate, config.crf)
+        ):
+            # The user asked for the video to change but not to be
+            # re-encoded. FFmpeg refuses that combination outright — a
+            # stream cannot be scaled while its bytes are copied — so the
+            # request is refused here, with the way out named.
+            raise VyDrillError(
+                "The video cannot be resized or given another frame rate while "
+                "its bytes are copied. Choose a codec to re-encode with, or "
+                "leave the size alone and use Remux.",
+                code="INPUT_INVALID_OPTION",
+            )
+
         if codec_key == "copy" and not any(
             (config.video_height, config.fps, config.video_bitrate, config.crf)
         ):
@@ -943,6 +1242,15 @@ class JobService:
         capabilities = self.capabilities
         encoder = self._resolve_video_encoder(capabilities, codec_key, container)
         audio_encoder = self._resolve_audio_encoder(capabilities, config.audio_codec)
+        audio_filter = _audio_filter(config.audio_enhance)
+        audio_bitrate = (config.audio_bitrate or "").strip()
+
+        if (audio_filter or audio_bitrate) and (not audio_encoder or audio_encoder == "copy"):
+            # The sound has to be encoded again: a copied stream cannot be
+            # filtered and cannot be carried at a different rate, and FFmpeg
+            # refuses the combination outright. The codec the container
+            # prefers is used when "copy" was named.
+            audio_encoder = self._enhancement_audio_encoder(config, container)
 
         target = self._processing_target(
             produced, container, destination=destination, marker="transcoded"
@@ -957,8 +1265,10 @@ class JobService:
             video_bitrate=config.video_bitrate,
             crf=config.crf,
             preset=config.preset,
+            pixel_format=_video_pixel_format(codec_key),
             audio_codec=audio_encoder,
-            audio_bitrate=config.audio_bitrate,
+            audio_bitrate=audio_bitrate or None,
+            audio_filter=audio_filter,
             extra_args=_container_flags(container),
         )
         return self._run_ffmpeg(
@@ -990,6 +1300,19 @@ class JobService:
         audio_format = (config.audio_format or "m4a").lower().lstrip(".")
         capabilities = self.capabilities
 
+        # A file without sound has no audio to extract. FFmpeg says so in
+        # its own words — "Stream map '0:a:0' matches no streams" — which
+        # is true but useless; the way out is named here instead.
+        try:
+            probe = self.probe.probe(str(produced))
+        except VyDrillError:
+            probe = None
+        if probe is not None and not probe.audio_streams:
+            raise VyDrillError(
+                "This file has no audio track, so there is no audio to extract.",
+                code="INPUT_INVALID_OPTION",
+            )
+
         encoder = resolve_audio_encoder(capabilities, audio_format)
         if encoder is None:
             available = sorted(
@@ -1016,6 +1339,7 @@ class JobService:
             audio_codec=encoder,
             audio_bitrate=config.audio_bitrate,
             stream_index=max(0, int(config.audio_stream_index or 0)),
+            audio_filter=_audio_filter(config.audio_enhance),
         )
         return self._run_ffmpeg(
             job,
@@ -1034,16 +1358,33 @@ class JobService:
     def _resolve_video_encoder(
         self, capabilities: CapabilitySnapshot, codec_key: str, container: str
     ) -> str:
-        """Return the FFmpeg encoder for a codec key, or explain why there is none."""
+        """Return the FFmpeg encoder for a codec key, or explain why there is none.
+
+        The catalogue speaks in **codec keys** (``h264``, ``hevc``, ``av1``),
+        because a codec is not an encoder: ``libx264`` and ``libopenh264`` are
+        two ways of producing H.264. The FFmpeg encoder name is accepted as
+        well, so a caller that names the encoder outright still gets the
+        right codec instead of an "unknown codec" error.
+        """
         from ..media.formats import VIDEO_CODECS
 
-        spec = next((c for c in VIDEO_CODECS if c["key"] == codec_key), None)
+        key = (codec_key or "").strip().lower()
+        spec = next((c for c in VIDEO_CODECS if c["key"] == key), None)
+        if spec is None:
+            spec = next(
+                (
+                    c
+                    for c in VIDEO_CODECS
+                    if key and key in {str(encoder).lower() for encoder in c["encoders"]}
+                ),
+                None,
+            )
         if spec is None:
             raise UnsupportedCodecError(
                 f"Unknown video codec: {codec_key}",
                 details={"available": [c["key"] for c in VIDEO_CODECS]},
             )
-        if codec_key == "copy":
+        if spec["key"] == "copy":
             return "copy"
 
         encoder = resolve_encoder(capabilities, list(spec["encoders"]))
@@ -1141,6 +1482,46 @@ class JobService:
 
     # -- local conversion ---------------------------------------------------
 
+    def _conversion_audio_codec(self, probe: Any, container: str | None) -> str | None:
+        """Return the audio codec key a conversion should use.
+
+        Re-encoding the audio is the slowest part of a transcode and the one
+        that loses quality fastest, so it is avoided whenever it can be:
+
+        * the source's own audio codec is **copied** when the target
+          container accepts it;
+        * otherwise the first codec the container accepts — and this build can
+          actually encode — is used;
+        * a file without an audio track gets no audio codec at all.
+        """
+        from ..media.formats import AUDIO_CODECS
+
+        streams = getattr(probe, "audio_streams", None) or []
+        if not streams:
+            return None
+
+        spec = next(
+            (c for c in VIDEO_CONTAINERS if c["key"] == (container or "").lower()),
+            None,
+        )
+        if spec is None:
+            return None
+
+        source_codec = _codec_key(streams[0].get("codec_name"))
+        allowed = list(spec["audio_codecs"])
+        if source_codec and source_codec in allowed:
+            return "copy"
+
+        for key in allowed:
+            if key == "copy":
+                continue
+            codec = next((c for c in AUDIO_CODECS if c["key"] == key), None)
+            if codec is None:
+                continue
+            if resolve_encoder(self.capabilities, list(codec["encoders"])):
+                return key
+        return None
+
     def create_conversion_job(
         self,
         source_path: str,
@@ -1161,12 +1542,39 @@ class JobService:
                 code="INPUT_INVALID_OUTPUT_PATH",
             )
 
+        if not str(config.output_dir or "").strip():
+            raise VyDrillError(
+                "Choose an output folder for the conversion.",
+                code="INPUT_INVALID_OUTPUT_PATH",
+            )
+
         output_dir = Path(config.output_dir).expanduser()
         if not output_dir.exists():
             raise VyDrillError(
                 f"The output folder does not exist: {output_dir}",
                 code="INPUT_INVALID_OUTPUT_PATH",
             )
+        if not output_dir.is_dir():
+            raise VyDrillError(
+                f"The output path is not a folder: {output_dir}",
+                code="INPUT_INVALID_OUTPUT_PATH",
+            )
+
+        # An audio file cannot be turned into a video: there is nothing to
+        # put in the picture. FFmpeg would write a container with an audio
+        # track and no video at all, and every player would show a black
+        # screen — so the request is refused, and the way out is named.
+        if config.processing_mode in (ProcessingMode.REMUX, ProcessingMode.TRANSCODE):
+            try:
+                probe = self.probe.probe(str(path))
+            except VyDrillError:
+                probe = None
+            if probe is not None and not probe.video_streams:
+                raise VyDrillError(
+                    "This file has no video track, so it cannot be converted into a video — "
+                    "a player would only show a black screen. Extract the audio instead.",
+                    code="INPUT_INVALID_OPTION",
+                )
 
         config.url = ""
         config.extra["local_source"] = str(path.resolve())
@@ -1201,6 +1609,7 @@ class JobService:
         )
 
         output_path = self._resolve_output_path(job, info, config)
+        self._record_output_path(job, config, output_path)
         self._emit(job.id, "job.progress", {"percent": 0.0, "phase": "processing"})
 
         mode = config.processing_mode
@@ -1215,6 +1624,11 @@ class JobService:
                 delete_source=False,
             )
         elif mode == ProcessingMode.TRANSCODE:
+            # A transcode re-encodes the video, but the audio does not have to
+            # be re-encoded as well: when the target container accepts the
+            # source's own audio codec, the track is copied over untouched.
+            if not config.audio_codec:
+                config.audio_codec = self._conversion_audio_codec(probe, config.container)
             final_path = self._transcode(
                 job,
                 info,
@@ -1234,6 +1648,11 @@ class JobService:
                 destination=output_path,
                 delete_source=False,
             )
+
+        # The file that was actually written can differ from the planned one —
+        # a name collision adds a marker to it — so the recorded path is
+        # corrected once the result is known.
+        self._record_output_path(job, config, final_path)
 
         if cancel_event.is_set():
             self._set_state(job, JobState.CANCELLED)
@@ -1275,6 +1694,7 @@ class JobService:
         )
         self.outputs.create(output)
         self.library.index(output, info.title)
+        self._export_android_output(final_path, job.id)
 
         self._set_state(job, JobState.COMPLETED)
         self.jobs.update_progress(job.id, 100.0, None, None)
@@ -1374,8 +1794,233 @@ class JobService:
         )
         return True
 
+    # -- deletion -----------------------------------------------------------
+
+    def delete(self, job_id: str, *, delete_media: bool = False) -> dict[str, Any]:
+        """Delete a job's records and the leftovers of an unfinished transfer.
+
+        Deleting a job means **removing it from VyDrill**, not throwing the
+        user's media away. A downloaded video is the thing the user asked for;
+        it belongs to the user and it stays where it is. Only the database
+        rows go away — the job, its outputs and the library entries that point
+        at them.
+
+        The one thing that is always cleaned up is the data of a transfer that
+        never finished. yt-dlp keeps the bytes it already fetched in a
+        ``.part`` file so that the next attempt can resume them; those bytes
+        belong to no finished file and would otherwise sit in the output
+        folder for ever. They are removed whether or not the media is kept.
+
+        Args:
+            job_id: The job to delete.
+            delete_media: Whether the finished media files are deleted too.
+                The default keeps them: the user asked for the video, and the
+                video is theirs.
+
+        Returns:
+            A summary with the number of files removed and their paths.
+        """
+        job = self.jobs.get(job_id)
+        if job is None:
+            raise VyDrillError("Job not found.", code="INPUT_INVALID_OPTION")
+
+        # A job that is still running has to be stopped before its files are
+        # removed, otherwise the worker would write into a deleted file.
+        if job.state not in (JobState.COMPLETED, JobState.FAILED, JobState.CANCELLED):
+            self.cancel(job_id)
+
+        media = self._collect_media_files(job)
+        leftovers = self._collect_leftover_files(job)
+
+        # The leftovers of an unfinished transfer always go; the finished
+        # media only goes when the caller asks for it.
+        targets = [*media, *leftovers] if delete_media else list(leftovers)
+
+        removed: list[str] = []
+        failed: list[str] = []
+        for path in targets:
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                logger.warning(
+                    f"could not delete {path}: {exc}",
+                    extra={"component": "jobs", "correlation_id": job_id},
+                )
+                failed.append(str(path))
+                continue
+            removed.append(str(path))
+
+        # The database rows go in either way: the output rows cascade to the
+        # library rows, and the job row cascades to its events and attempts.
+        for output in self.outputs.list_for_job(job_id):
+            self.library.remove_for_output(output.id)
+            self.outputs.delete(output.id)
+        self.jobs.delete(job_id)
+
+        self._emit(job_id, "job.deleted", {"removed": removed, "failed": failed})
+
+        kept = [str(path) for path in media]
+        if not delete_media:
+            kept.extend(str(path) for path in leftovers)
+
+        return {
+            "ok": True,
+            "job_id": job_id,
+            "deleted_files": removed,
+            "failed_files": failed,
+            "files_kept": kept,
+        }
+
+    def _collect_media_files(self, job: Job) -> list[Path]:
+        """Return the finished media files the job produced.
+
+        These are the outputs the job recorded when the transfer completed.
+        They are the user's files: they are kept unless the caller asks for
+        them to be deleted.
+        """
+        media: list[Path] = []
+        seen: set[str] = set()
+
+        for output in self.outputs.list_for_job(job.id):
+            if not output.path:
+                continue
+            path = Path(output.path)
+            key = str(path)
+            if key in seen:
+                continue
+            seen.add(key)
+            media.append(path)
+
+        return media
+
+    def _collect_leftover_files(self, job: Job) -> list[Path]:
+        """Return the partial data an unfinished transfer left behind.
+
+        These are the ``.part`` and ``.ytdl`` files yt-dlp keeps so that a
+        retry can resume them. They are found by a literal prefix match inside
+        the job's own output directory — never by a glob, because a title may
+        contain the glob metacharacters ``[`` and ``]``.
+
+        The stem that is matched is the one the job **actually wrote to**,
+        recorded when the transfer started. Rebuilding it from the title
+        alone is not enough: the name is built from the source's own title,
+        while the job may carry a title the user supplied, and the naming
+        template may not use the title at all.
+        """
+        leftovers: list[Path] = []
+        seen: set[str] = set()
+
+        config = job.config
+        if config is None or not config.output_dir:
+            return leftovers
+
+        directory = Path(config.output_dir).expanduser()
+        if not directory.is_dir():
+            return leftovers
+
+        media_paths = {str(path) for path in self._collect_media_files(job)}
+
+        for stem in self._job_stems(job, config):
+            if not stem:
+                continue
+            try:
+                entries = sorted(directory.iterdir())
+            except OSError:
+                return leftovers
+
+            for entry in entries:
+                if not entry.is_file():
+                    continue
+                if not entry.name.startswith(stem):
+                    continue
+                if str(entry) in media_paths:
+                    continue
+                if not _is_partial_file(entry):
+                    continue
+                key = str(entry)
+                if key in seen:
+                    continue
+                seen.add(key)
+                leftovers.append(entry)
+
+        return leftovers
+
+    @staticmethod
+    def _job_stems(job: Job, config: JobConfig) -> list[str]:
+        """Return the file name stems that may belong to ``job``.
+
+        The stem that was actually written is first — it is the one that
+        matters. The stems rebuilt from the title follow as a fallback, for
+        jobs that failed before their path could be recorded.
+        """
+        stems: list[str] = []
+
+        recorded = config.extra.get("output_path")
+        if recorded:
+            stem = stem_of(Path(str(recorded)).name)
+            if stem:
+                stems.append(stem)
+
+        fallback = JobService._planned_stem(job, config)
+        if fallback and fallback not in stems:
+            stems.append(fallback)
+
+        return stems
+
+    @staticmethod
+    def _planned_stem(job: Job, config: JobConfig) -> str:
+        """Rebuild the file name stem the job was going to write.
+
+        The exact stem depends on the source metadata and the chosen
+        extension, neither of which is always recoverable after the fact. The
+        title is, so the stem is rebuilt from it; the prefix match is then
+        generous enough to catch the files the transfer produced.
+        """
+        if not job.title:
+            return ""
+        template = config.filename_template or "{title}.{ext}"
+        # Rebuild several plausible stems: the extension the job chose, and
+        # the extension the source actually produced.
+        stems: set[str] = set()
+        for extension in (config.container, "mp4", "mkv", "webm", "m4a", "mp3"):
+            if not extension:
+                continue
+            try:
+                name = build_filename(
+                    template,
+                    title=job.title,
+                    ext=extension,
+                    creator=None,
+                    source_key=job.source_key,
+                    upload_date=None,
+                    height=config.video_height,
+                    index=config.extra.get("index"),
+                    playlist=config.extra.get("playlist_title"),
+                )
+            except Exception:  # pragma: no cover - defensive
+                continue
+            stems.add(stem_of(name))
+        return max(stems, key=len) if stems else ""
+
 
 # -- helpers ----------------------------------------------------------------
+
+
+#: The suffixes yt-dlp gives to the data of a transfer that has not finished.
+#:
+#: A ``.part`` file holds the bytes that were fetched so far, so that a retry
+#: can resume them; a ``.ytdl`` file holds the downloader's own bookkeeping.
+#: Neither belongs to a finished file, so both are leftover data rather than
+#: media the user asked for.
+_PARTIAL_SUFFIXES: tuple[str, ...] = (".part", ".ytdl", ".tmp", ".temp")
+
+
+def _is_partial_file(path: Path) -> bool:
+    """Whether a file is the leftover of an unfinished transfer."""
+    name = path.name.lower()
+    return any(name.endswith(suffix) for suffix in _PARTIAL_SUFFIXES)
 
 
 #: FFmpeg codec name -> VyDrill codec key.
@@ -1431,6 +2076,59 @@ class _YtDlpLogger:
         logger.error(message)
 
 
+#: The codecs whose output is written in the 8-bit 4:2:0 form that every
+#: player understands.
+#:
+#: A source may carry 10-bit or 4:2:2 or 4:4:4 samples, and copying that
+#: form into the result produces a file that plays on a desktop and on
+#: nothing else — not on a phone, not on a television, not in a browser.
+#: The wide form is the one people convert to.
+_COMPATIBLE_PIXEL_FORMATS = {"h264", "hevc", "vp9", "av1"}
+
+
+def _video_pixel_format(codec_key: str) -> str | None:
+    """Return the pixel format the result should be written in."""
+    if codec_key.lower() in _COMPATIBLE_PIXEL_FORMATS:
+        return "yuv420p"
+    return None
+
+
+def _ffmpeg_reason(stderr: str) -> str:
+    """Return the line of FFmpeg's diagnostics that says what went wrong.
+
+    FFmpeg explains itself on stderr, but the explanation is buried between
+    the banner and the file listing. The line that names the problem is the
+    one worth showing: without it the user is told only that "FFmpeg could
+    not…", which is no help at all.
+    """
+    interesting: list[str] = []
+    for raw in (stderr or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        lowered = line.lower()
+        if any(
+            marker in lowered
+            for marker in (
+                "error",
+                "invalid",
+                "could not",
+                "not supported",
+                "no such",
+                "failed",
+                "unable",
+                "unknown",
+                "does not contain",
+                "matches no streams",
+            )
+        ):
+            interesting.append(line)
+    if not interesting:
+        return ""
+    # The last explanation is the most specific one.
+    return interesting[-1][:240]
+
+
 def _codec_key(codec_name: str | None) -> str | None:
     """Map an FFmpeg codec name onto VyDrill's codec key."""
     if not codec_name:
@@ -1446,6 +2144,45 @@ def _container_flags(container: str) -> list[str]:
     return []
 
 
+#: The loudness target the streaming services normalise to, in LUFS.
+#:
+#: -14 LUFS with a true peak of -1.5 dBTP is what YouTube, Spotify and the
+#: other streaming platforms aim for, so a normalised file sits at the same
+#: level as everything else the user listens to.
+_LOUDNESS_TARGET = "I=-14:TP=-1.5:LRA=11"
+
+#: The audio codec each container prefers when the sound has to be encoded
+#: again.
+#:
+#: A copied audio stream cannot be filtered and cannot be carried at a
+#: different rate, so a download whose sound is improved — levelled, or
+#: carried at a higher rate — has to be encoded again. The codec is then
+#: the one the container itself understands: AAC for the MP4 family, which
+#: is what the interface promises and what a live stream uses, and Opus for
+#: WebM, which cannot carry AAC at all.
+_AUDIO_CODEC_FOR_CONTAINER: dict[str, tuple[str, ...]] = {
+    "mp4": ("aac", "mp3"),
+    "m4v": ("aac",),
+    "mov": ("aac", "mp3"),
+    "mkv": ("aac", "opus", "vorbis", "mp3"),
+    "webm": ("opus", "vorbis"),
+    "avi": ("mp3", "ac3"),
+    "mpg": ("mp2", "mp3", "aac"),
+    "flv": ("mp3", "aac"),
+    "3gp": ("aac", "amr"),
+}
+
+
+def _audio_filter(enhance: str | None) -> str | None:
+    """Return the FFmpeg filter chain for the chosen audio enhancement.
+
+    ``"normalise"`` levels the loudness to the streaming target, so a quiet
+    recording and a loud one end up at the same volume. The audio is
+    re-encoded for it, which the caller already does when a format is chosen.
+    """
+    return audio_filter_for(enhance)
+
+
 def _find_produced_file(planned: Path) -> Path | None:
     """Locate the file yt-dlp actually produced for a planned output path.
 
@@ -1454,8 +2191,8 @@ def _find_produced_file(planned: Path) -> Path | None:
     and a glob would silently read them as a character class and find
     nothing.
     """
-    stem = planned.with_suffix("")
-    prefix = f"{stem.name}."
+    stem = stem_of(planned.name)
+    prefix = f"{stem}."
     try:
         entries = sorted(planned.parent.iterdir())
     except OSError:

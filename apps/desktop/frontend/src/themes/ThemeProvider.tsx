@@ -56,8 +56,18 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     const listener = (event: MediaQueryListEvent) => setSystemDark(event.matches);
-    media.addEventListener("change", listener);
-    return () => media.removeEventListener("change", listener);
+
+    // Chromium 37 exposes the original addListener API. Current browsers
+    // support the standards-based event methods, so use whichever exists.
+    if (typeof media.addEventListener === "function") {
+      media.addEventListener("change", listener);
+      return () => media.removeEventListener("change", listener);
+    }
+    if (typeof media.addListener === "function") {
+      media.addListener(listener);
+      return () => media.removeListener(listener);
+    }
+    return undefined;
   }, []);
 
   const isDark = mode === "dark" || (mode === "system" && systemDark);

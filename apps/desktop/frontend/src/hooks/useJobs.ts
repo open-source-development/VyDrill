@@ -10,8 +10,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ipc } from "@/services/ipc";
 import type { Job, JobState } from "@/types";
 
-/** How often the job list is refreshed from the database. */
-const POLL_INTERVAL_MS = 2000;
+/** How often the job list is refreshed while a transfer is running. */
+const ACTIVE_POLL_INTERVAL_MS = 2000;
+
+/** How often an idle job list is re-checked. */
+const IDLE_POLL_INTERVAL_MS = 10_000;
 
 export interface UseJobsResult {
   jobs: Job[];
@@ -51,12 +54,38 @@ export function useJobs(states?: JobState[]): UseJobsResult {
   }, [refresh]);
 
   // Poll for state changes that happen outside the event stream.
+  //
+  // The interval follows the work: a running transfer is followed closely,
+  // a quiet library is checked occasionally, and a hidden application is
+  // not woken at all — a phone in a pocket or a locked screen should not
+  // spend its battery asking the engine "anything changed?" every two
+  // seconds. Events carry the live updates anyway; this poll only papers
+  // over anything the event stream could have missed.
+  const hasActiveWork = jobs.some((job) =>
+    ["QUEUED", "DOWNLOADING", "PROCESSING", "VERIFYING"].includes(job.state),
+  );
+
   useEffect(() => {
-    const timer = window.setInterval(() => {
+    const tick = () => {
+      // A hidden page is skipped entirely: the next visibility change
+      // triggers a fresh refresh, and the browser pauses timers for hidden
+      // pages on its own as well.
+      if (typeof document !== "undefined" && document.hidden) return;
       void refresh();
-    }, POLL_INTERVAL_MS);
-    return () => window.clearInterval(timer);
-  }, [refresh]);
+    };
+    const timer = window.setInterval(
+      tick,
+      hasActiveWork ? ACTIVE_POLL_INTERVAL_MS : IDLE_POLL_INTERVAL_MS,
+    );
+    const onVisible = () => {
+      if (!document.hidden) void refresh();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [hasActiveWork, refresh]);
 
   const applyProgress = useCallback(
     (jobId: string, percent: number, speed: number | null, eta: number | null) => {

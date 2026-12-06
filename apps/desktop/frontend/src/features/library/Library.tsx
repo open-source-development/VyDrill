@@ -1,8 +1,10 @@
 /**
  * The Media Library screen (architecture §7.3).
  *
- * A searchable index of everything VyDrill has produced. Removing a record
- * never deletes the media file on disk.
+ * A searchable index of everything VyDrill has produced. Deleting an entry
+ * removes it from VyDrill — the index row and the output row — and leaves
+ * the downloaded file exactly where it is, because the file belongs to the
+ * user.
  */
 
 import { useCallback, useEffect, useState } from "react";
@@ -66,6 +68,35 @@ export function LibraryScreen() {
     }
   };
 
+  /**
+   * Delete the entry from VyDrill, keeping the downloaded file.
+   *
+   * The video is the user's: it stays on the disk, where the download folder
+   * put it. Only VyDrill's own records — the index row and the output row —
+   * are removed, so the file is no longer tracked by the application.
+   */
+  const deleteEntry = async (item: LibraryItem) => {
+    const confirmed = window.confirm(
+      `Remove "${item.title}" from VyDrill?\n\n` +
+        `${item.path}\n\n` +
+        "The downloaded file is kept on the disk. Only VyDrill's records are removed.",
+    );
+    if (!confirmed) return;
+
+    try {
+      const result = await api.deleteLibraryEntry(item.id);
+      if (!result.ok) {
+        setNotice(`Could not remove the entry: ${result.error ?? "unknown error"}`);
+      } else {
+        setNotice(`Removed "${item.title}" from VyDrill. The file was kept on the disk.`);
+      }
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : String(err));
+    } finally {
+      void search(query);
+    }
+  };
+
   const settingsConfirm = () =>
     typeof window === "undefined" || window.confirm
       ? window.confirm(
@@ -74,7 +105,7 @@ export function LibraryScreen() {
       : true;
 
   return (
-    <div className="mx-auto max-w-5xl space-y-4 p-6">
+    <div className="mx-auto max-w-5xl space-y-4 p-4 sm:p-6">
       <Card>
         <CardBody>
           <div className="relative">
@@ -154,10 +185,18 @@ export function LibraryScreen() {
                     <Button
                       variant="ghost"
                       size="icon"
-                      title="Remove from index (file is kept)"
+                      title="Remove from the library index (the file is kept)"
                       onClick={() => void removeRecord(item)}
                     >
                       <Trash2 className="size-4" aria-hidden />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      title="Remove this entry from VyDrill — the downloaded file is kept on the disk"
+                      onClick={() => void deleteEntry(item)}
+                    >
+                      Delete
                     </Button>
                   </div>
                 </li>

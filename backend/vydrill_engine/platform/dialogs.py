@@ -22,6 +22,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from .text_output import TOOL_OUTPUT_ENCODING, TOOL_OUTPUT_ERRORS
+
 #: Dialog kinds understood by :func:`select_file`.
 FILE_FILTERS: dict[str, list[tuple[str, str]]] = {
     "media": [
@@ -42,6 +44,12 @@ FILE_FILTERS: dict[str, list[tuple[str, str]]] = {
 
 def select_directory(title: str = "Choose a folder") -> str | None:
     """Open a native folder picker. Returns the chosen path, or ``None``."""
+    from .paths import detect_platform
+
+    if detect_platform() == "android":
+        from .android import select_directory as select_android_directory
+
+        return select_android_directory(title)
     if sys.platform == "darwin":
         return _macos_choose_folder(title)
     if sys.platform == "win32":
@@ -51,7 +59,13 @@ def select_directory(title: str = "Choose a folder") -> str | None:
 
 def select_file(title: str = "Choose a file", kind: str = "media") -> str | None:
     """Open a native file picker. Returns the chosen path, or ``None``."""
+    from .paths import detect_platform
+
     filters = FILE_FILTERS.get(kind, FILE_FILTERS["all"])
+    if detect_platform() == "android":
+        from .android import select_file as select_android_file
+
+        return select_android_file(kind, title)
     if sys.platform == "darwin":
         return _macos_choose_file(title, filters)
     if sys.platform == "win32":
@@ -60,22 +74,45 @@ def select_file(title: str = "Choose a file", kind: str = "media") -> str | None
 
 
 def reveal_in_folder(path: str) -> bool:
-    """Show a file in the operating system's file manager."""
+    """Show a file — or open a folder — in the file manager.
+
+    A file is shown with itself selected, inside the folder that holds it.
+    A folder is simply opened: that is what the user means by "open the
+    folder the downloads went into".
+    """
+    from .paths import detect_platform
+
+    if detect_platform() == "android":
+        from .android import reveal_file
+
+        return reveal_file(path)
     target = Path(path).expanduser()
     if not target.exists():
         return False
 
+    if target.is_dir():
+        folder = target
+        selected: str | None = None
+    else:
+        folder = target.parent
+        selected = os.path.normpath(str(target))
+
     try:
         if sys.platform == "darwin":
+            command = ["open"] if selected is None else ["open", "-R", selected]
             subprocess.Popen(
-                ["open", "-R", str(target)],
+                command,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
             return True
         if sys.platform == "win32":
+            if selected is None:
+                command = ["explorer", os.path.normpath(str(folder))]
+            else:
+                command = ["explorer", f"/select,{selected}"]
             subprocess.Popen(
-                ["explorer", f"/select,{os.path.normpath(str(target))}"],
+                command,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
@@ -83,7 +120,7 @@ def reveal_in_folder(path: str) -> bool:
         opener = shutil.which("xdg-open")
         if opener:
             subprocess.Popen(
-                [opener, str(target.parent)],
+                [opener, str(folder)],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
@@ -200,7 +237,8 @@ def _run_capture(command: list[str], timeout: float = 300.0) -> str | None:
         result = subprocess.run(
             command,
             capture_output=True,
-            text=True,
+            encoding=TOOL_OUTPUT_ENCODING,
+            errors=TOOL_OUTPUT_ERRORS,
             timeout=timeout,
             check=False,
         )
@@ -214,6 +252,10 @@ def _run_capture(command: list[str], timeout: float = 300.0) -> str | None:
 
 def dialogs_available() -> bool:
     """Whether a native picker can probably be shown on this system."""
+    from .paths import detect_platform
+
+    if detect_platform() == "android":
+        return True
     if sys.platform in {"darwin", "win32"}:
         return True
     if shutil.which("zenity"):

@@ -99,7 +99,7 @@ def patched_download(app, monkeypatch):
         path.write_bytes(b"fake-media-bytes")
         return path
 
-    def fake_post_process(job, info, config, output_path, cancel_event):
+    def fake_post_process(job, info, config, output_path, cancel_event, *, planned_path=None):
         return Path(output_path)
 
     def fake_verify(path, *, expect_video=True, expect_audio=True, expected_duration=None):

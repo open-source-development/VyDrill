@@ -6,7 +6,7 @@
  */
 
 import { useMemo, useState } from "react";
-import { Activity, ListChecks } from "lucide-react";
+import { Activity, ListChecks, Trash2 } from "lucide-react";
 
 import { Button, Card, CardBody, EmptyState } from "@/components/ui";
 import { JobRow } from "@/components/JobBits";
@@ -51,6 +51,23 @@ export function Queue() {
     return map;
   }, [jobs]);
 
+  /**
+   * Confirm before a job — and everything it left on disk — is deleted.
+   *
+   * A failed download keeps the bytes it already fetched in a `.part` file so
+   * that a retry can resume them, so deleting the job really does remove
+   * data. The user is told exactly what is about to happen.
+   */
+  const confirmDelete = (jobId: string) => {
+    const job = jobs.find((entry) => entry.id === jobId);
+    const name = job?.title || "this job";
+    return window.confirm(
+      `Delete "${name}" from VyDrill?\n\n` +
+        "The job is removed from VyDrill. The downloaded file is kept on the disk. " +
+        "A partially downloaded file is cleaned up, so it cannot be resumed later.",
+    );
+  };
+
   const run = async (action: string, jobId: string) => {
     setBusy(jobId);
     try {
@@ -58,6 +75,10 @@ export function Queue() {
       if (action === "resume") await api.resumeJob(jobId);
       if (action === "cancel") await api.cancelJob(jobId);
       if (action === "retry") await api.retryJob(jobId);
+      if (action === "delete") {
+        if (!confirmDelete(jobId)) return;
+        await api.deleteJob(jobId);
+      }
     } catch {
       // Errors surface through the job row after the next refresh.
     } finally {
@@ -66,10 +87,33 @@ export function Queue() {
     }
   };
 
+  /** Delete every failed or cancelled job, and clean up their leftovers. */
+  const deleteAllFailed = async () => {
+    if (visible.length === 0) return;
+    const confirmed = window.confirm(
+      `Delete ${visible.length} failed job${visible.length === 1 ? "" : "s"}?\n\n` +
+        "Every job is removed from VyDrill. Downloaded files are kept on the disk; " +
+        "partially downloaded files are cleaned up.",
+    );
+    if (!confirmed) return;
+
+    setBusy("bulk");
+    try {
+      for (const job of visible) {
+        await api.deleteJob(job.id);
+      }
+    } catch {
+      // The list is refreshed below either way.
+    } finally {
+      setBusy(null);
+      void refresh();
+    }
+  };
+
   return (
-    <div className="mx-auto max-w-4xl space-y-4 p-6">
+    <div className="mx-auto max-w-4xl space-y-4 p-4 sm:p-6">
       <Card>
-        <div className="flex items-center gap-1 border-b border-border px-3 py-2">
+        <div className="flex items-center gap-1 overflow-x-auto border-b border-border px-3 py-2">
           {TABS.map((entry) => (
             <button
               key={entry.id}
@@ -77,8 +121,8 @@ export function Queue() {
               onClick={() => setTab(entry.id)}
               className={
                 tab === entry.id
-                  ? "rounded-lg bg-primary-soft px-3 py-1.5 text-xs font-medium text-primary"
-                  : "rounded-lg px-3 py-1.5 text-xs text-muted transition-colors hover:bg-surface-sunken hover:text-text"
+                  ? "shrink-0 rounded-lg bg-primary-soft px-3 py-1.5 text-xs font-medium text-primary"
+                  : "shrink-0 rounded-lg px-3 py-1.5 text-xs text-muted transition-colors hover:bg-surface-sunken hover:text-text"
               }
             >
               {entry.label}
@@ -118,6 +162,7 @@ export function Queue() {
                 onResume={(id) => void run("resume", id)}
                 onCancel={(id) => void run("cancel", id)}
                 onRetry={(id) => void run("retry", id)}
+                onDelete={(id) => void run("delete", id)}
                 actions={
                   busy === job.id ? (
                     <span className="pr-1 text-[11px] text-muted">working…</span>
@@ -130,15 +175,25 @@ export function Queue() {
       </Card>
 
       {tab === "failed" && visible.length > 0 ? (
-        <div className="flex justify-end">
+        <div className="flex justify-end gap-2">
           <Button
-            variant="outline"
+            variant="ghost"
             size="sm"
+            className="text-muted"
             onClick={() => {
               visible.forEach((job) => void run("retry", job.id));
             }}
           >
             Retry all failed
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            loading={busy === "bulk"}
+            onClick={() => void deleteAllFailed()}
+            icon={<Trash2 className="size-3.5" aria-hidden />}
+          >
+            Delete all failed
           </Button>
         </div>
       ) : null}

@@ -26,7 +26,9 @@ export default defineConfig({
     target: ["es2020", "safari15"],
     minify: process.env.VYDRILL_DEBUG ? false : true,
     sourcemap: !!process.env.VYDRILL_DEBUG,
-    outDir: "dist",
+    // The YouTube application is compiled into its own directory so the
+    // full application's bundle stays exactly as it was built.
+    outDir: process.env.VYDRILL_MODERN_OUT_DIR || "dist",
     emptyOutDir: true,
   },
   test: {

@@ -11,6 +11,8 @@ from __future__ import annotations
 import pytest
 
 from vydrill_engine.application.discovery import DiscoveryService
+from vydrill_engine.domain.errors import InvalidOptionError, SourceNotSupportedError
+from vydrill_engine.source_adapters.registry import SourceRegistry
 from vydrill_engine.source_adapters.youtube import YouTubeAdapter
 
 
@@ -131,3 +133,54 @@ def test_a_playlist_url_takes_the_playlist_path() -> None:
     assert kind == "playlist"
     assert adapter.playlist_calls == 1
     assert adapter.discover_calls == 0
+
+
+# -- search ------------------------------------------------------------------
+
+
+def _search_service() -> tuple[DiscoveryService, SourceRegistry, YouTubeAdapter]:
+    adapter = YouTubeAdapter()
+    registry = SourceRegistry([adapter])
+    service = DiscoveryService(registry, _FakePolicy())  # type: ignore[arg-type]
+    return service, registry, adapter
+
+
+@pytest.mark.parametrize("query", ["", "   ", "x" * 501])
+def test_an_invalid_search_query_is_refused(query: str) -> None:
+    service, _, _ = _search_service()
+
+    with pytest.raises(InvalidOptionError):
+        service.search(query)
+
+
+@pytest.mark.parametrize("limit", [0, 51, True, "10", 1.5, None])
+def test_an_invalid_search_result_count_is_refused(limit: object) -> None:
+    service, _, _ = _search_service()
+
+    with pytest.raises(InvalidOptionError):
+        service.search("lofi beats", limit=limit)  # type: ignore[arg-type]
+
+
+def test_the_search_query_is_trimmed_and_the_result_count_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service, _, adapter = _search_service()
+    captured: dict[str, object] = {}
+
+    def search(query: str, *, limit: int, cancel_event=None):  # type: ignore[no-untyped-def]
+        captured["query"] = query
+        captured["limit"] = limit
+        return []
+
+    monkeypatch.setattr(adapter, "search", search)
+
+    assert service.search("  lofi beats  ") == []
+    assert captured == {"query": "lofi beats", "limit": 10}
+
+
+def test_a_disabled_youtube_adapter_is_not_used_for_search() -> None:
+    service, registry, _ = _search_service()
+    registry.set_enabled("youtube", False)
+
+    with pytest.raises(SourceNotSupportedError):
+        service.search("lofi beats")

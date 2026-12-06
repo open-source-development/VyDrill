@@ -38,6 +38,12 @@ import {
 import { DurationChip, UrlInput } from "@/components/JobBits";
 import { api } from "@/services/ipc";
 import { formatBytes, formatBitrate, truncate } from "@/lib/format";
+import {
+  bitrateAdvice,
+  bitrateLabel,
+  buildBitrateOptions,
+  roundBitrate,
+} from "@/lib/audio";
 import type {
   AudioCodecSpec,
   AudioFormatSpec,
@@ -54,6 +60,15 @@ type Stage = "idle" | "inspecting" | "ready" | "error";
 
 /** How the retrieved streams are turned into the final file. */
 type Mode = "DIRECT" | "MERGE" | "REMUX" | "TRANSCODE" | "AUDIO_EXTRACT";
+
+/**
+ * The audio rates offered for a downloaded video.
+ *
+ * AAC is the audio codec every player understands, and it carries these
+ * rates well. The list stops at 640 kbps: above that the file is much
+ * bigger and the difference is inaudible.
+ */
+const VIDEO_AUDIO_RATES = ["128", "192", "256", "320", "640"];
 
 export function Downloader() {
   const [url, setUrl] = useState("");
@@ -76,6 +91,7 @@ export function Downloader() {
   const [container, setContainer] = useState<string>("");
   const [outputFormat, setOutputFormat] = useState<string>("");
   const [audioBitrate, setAudioBitrate] = useState<string>("");
+  const [enhanceAudio, setEnhanceAudio] = useState(false);
   const [outputDir, setOutputDir] = useState<string>("");
   const [filenameTemplate, setFilenameTemplate] = useState<string>("{title}.{ext}");
   const [embedThumbnail, setEmbedThumbnail] = useState(false);
@@ -164,10 +180,20 @@ export function Downloader() {
     }
   }, [url, videoContainers]);
 
+  /**
+   * Choose the folder the download is written into.
+   *
+   * The folder the user names becomes the default one, so the next
+   * download does not have to be told where to go. The operating system's
+   * own Downloads folder is the starting point, for the same reason.
+   */
   const pickFolder = useCallback(async () => {
     try {
       const result = await api.selectDirectory("Choose the download folder");
-      if (result.path) setOutputDir(result.path);
+      if (!result.path) return;
+      setOutputDir(result.path);
+      const updated = await api.updateSettings({ output_dir: result.path });
+      setSettings(updated.settings);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -224,6 +250,57 @@ export function Downloader() {
   const willMerge = Boolean(videoFormatId && audioFormatId && selectedVideo?.kind === "VIDEO_ONLY");
   const isAudioOnly = !videoFormatId && Boolean(outputFormat);
 
+  /**
+   * What happens to the sound of a downloaded video.
+   *
+   * The picture is copied over untouched in every case; only the sound is
+   * ever re-encoded. The note is said here rather than at the bottom of
+   * the summary so that the summary never says "no re-encoding" while the
+   * sound is being levelled and carried at a new rate.
+   */
+  const audioNote = useMemo(() => {
+    if (isAudioOnly) return "";
+    if (enhanceAudio && audioBitrate) {
+      return ` The sound is levelled to -14 LUFS and carried at ${audioBitrate} kbps ` +
+        "(AAC, re-encoded); the picture is copied over untouched.";
+    }
+    if (enhanceAudio) {
+      return " The sound is levelled to -14 LUFS (AAC, re-encoded); the picture is " +
+        "copied over untouched.";
+    }
+    if (audioBitrate) {
+      return ` The sound is carried at ${audioBitrate} kbps (AAC, re-encoded); the ` +
+        "picture is copied over untouched.";
+    }
+    return "";
+  }, [isAudioOnly, enhanceAudio, audioBitrate]);
+
+  /**
+   * The rate the source itself carries.
+   *
+   * The selected track knows its own rate; when no track is picked the best
+   * one the source offers is the reference, because that is what VyDrill
+   * will fetch.
+   */
+  const sourceBitrate = useMemo(() => {
+    const chosen = selectedAudio ?? sourceAudioFormats[0];
+    return roundBitrate(chosen?.abr);
+  }, [selectedAudio, sourceAudioFormats]);
+
+  /** The bitrate choices for the chosen output format. */
+  const bitrateOptions = useMemo(() => {
+    const spec = outputAudioFormats[outputFormat];
+    if (!spec) return [];
+    return buildBitrateOptions(spec.bitrates, sourceBitrate);
+  }, [outputAudioFormats, outputFormat, sourceBitrate]);
+
+  /** What the chosen bitrate actually does, said plainly. */
+  const bitrateNote = useMemo(() => {
+    const spec = outputAudioFormats[outputFormat];
+    if (!spec) return null;
+    return bitrateAdvice(bitrateOptions, sourceBitrate, spec.lossless);
+  }, [outputAudioFormats, outputFormat, bitrateOptions, sourceBitrate]);
+
   const enqueue = useCallback(async () => {
     if (!info) return;
     setEnqueueing(true);
@@ -247,8 +324,9 @@ export function Downloader() {
       audio_format_id: audioFormatId || null,
       processing_mode: processingMode,
       audio_format: audioOnly ? outputFormat || null : null,
-      audio_bitrate: audioOnly ? audioBitrate || null : null,
+      audio_bitrate: audioBitrate || null,
       audio_codec: audioOnly ? null : audioCodec || "copy",
+      audio_enhance: enhanceAudio ? "normalise" : null,
       audio_stream_index: 0,
       video_codec: processingMode === "TRANSCODE" ? videoCodec || "copy" : null,
       video_height: processingMode === "TRANSCODE" && videoHeight ? Number(videoHeight) : null,
@@ -275,6 +353,12 @@ export function Downloader() {
     try {
       const result = await api.createJob(config, { title: info.title });
       setEnqueued(result.job_id);
+      // The folder the download was told to use becomes the default one,
+      // so the next single download goes there without being asked.
+      if (outputDir && outputDir !== settings?.output_dir) {
+        const updated = await api.updateSettings({ output_dir: outputDir });
+        setSettings(updated.settings);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -290,6 +374,7 @@ export function Downloader() {
     audioFormatId,
     outputFormat,
     audioBitrate,
+    enhanceAudio,
     audioCodec,
     videoCodec,
     videoHeight,
@@ -321,7 +406,7 @@ export function Downloader() {
   })();
 
   return (
-    <div className="mx-auto max-w-5xl space-y-4 p-6">
+    <div className="mx-auto max-w-5xl space-y-4 p-4 sm:p-6">
       {/* -- URL entry -- */}
       <Card>
         <CardBody>
@@ -351,12 +436,12 @@ export function Downloader() {
         <>
           {/* -- Metadata -- */}
           <Card>
-            <div className="flex gap-4 p-5">
+            <div className="flex gap-4 p-4 sm:p-5">
               {info.thumbnail ? (
                 <img
                   src={info.thumbnail}
                   alt=""
-                  className="h-24 w-40 shrink-0 rounded-lg object-cover"
+                  className="h-20 w-28 shrink-0 rounded-lg object-cover @3xl:h-24 @3xl:w-40"
                   onError={(event) => {
                     event.currentTarget.style.display = "none";
                   }}
@@ -454,7 +539,7 @@ export function Downloader() {
                       The source did not report any video streams for this item.
                     </Alert>
                   ) : (
-                    <div className="max-h-64 space-y-1 overflow-y-auto pr-1">
+                    <div className="max-h-[min(16rem,35dvh)] space-y-1 overflow-y-auto overscroll-contain pr-1">
                       {videoFormats.map((format) => (
                         <FormatOption
                           key={format.format_id}
@@ -477,7 +562,7 @@ export function Downloader() {
                   <Label hint={`${sourceAudioFormats.length} available`}>
                     Audio track {willMerge ? "(merged with video)" : ""}
                   </Label>
-                  <div className="max-h-48 space-y-1 overflow-y-auto pr-1">
+                  <div className="max-h-[min(12rem,30dvh)] space-y-1 overflow-y-auto overscroll-contain pr-1">
                     {sourceAudioFormats.map((format) => (
                       <FormatOption
                         key={format.format_id}
@@ -494,7 +579,7 @@ export function Downloader() {
               ) : null}
 
               {/* Output settings */}
-              <div className="grid gap-4 sm:grid-cols-2">
+              <div className="grid gap-4 @2xl:grid-cols-2">
                 {isAudioOnly ? (
                   <>
                     <div>
@@ -529,15 +614,27 @@ export function Downloader() {
                           value={audioBitrate}
                           onChange={(event) => setAudioBitrate(event.target.value)}
                         >
-                          <option value="">Default</option>
-                          {outputAudioFormats[outputFormat].bitrates.map((rate) => (
-                            <option key={rate} value={rate}>
-                              {rate} kbps
+                          <option value="">Default — the encoder's own choice</option>
+                          {bitrateOptions.map((option) => (
+                            <option key={option.rate} value={option.rate}>
+                              {bitrateLabel(option)}
                             </option>
                           ))}
                         </Select>
+                        {bitrateNote ? (
+                          <p className="mt-1.5 text-[11px] text-muted">{bitrateNote}</p>
+                        ) : null}
                       </div>
                     ) : null}
+
+                    <div className="@2xl:col-span-2">
+                      <Checkbox
+                        label="Enhance the audio"
+                        description="Levels the loudness to -14 LUFS, the target the streaming services use, so a quiet recording and a loud one end up at the same volume. The audio is re-encoded for it."
+                        checked={enhanceAudio}
+                        onChange={(event) => setEnhanceAudio(event.target.checked)}
+                      />
+                    </div>
                   </>
                 ) : (
                   <>
@@ -578,11 +675,49 @@ export function Downloader() {
                         </p>
                       ) : null}
                     </div>
+
+                    {/*
+                      The audio of a downloaded video can be improved in the
+                      same way an audio-only file can: levelled to the
+                      streaming target, and carried at a higher rate than
+                      the source offers. Only the audio is re-encoded — the
+                      picture is copied over untouched.
+                    */}
+                    <div className="@2xl:col-span-2">
+                      <Label hint="kbps">Audio quality</Label>
+                      <Select
+                        value={audioBitrate}
+                        onChange={(event) => setAudioBitrate(event.target.value)}
+                      >
+                        <option value="">Keep the source's own audio (no re-encode)</option>
+                        {VIDEO_AUDIO_RATES.map((rate) => (
+                          <option key={rate} value={rate}>
+                            {rate} kbps — AAC, re-encoded
+                          </option>
+                        ))}
+                      </Select>
+                      <p className="mt-1.5 text-[11px] text-muted">
+                        {sourceBitrate
+                          ? `The source carries ${sourceBitrate} kbps. A higher rate is ` +
+                            "produced by re-encoding the audio: the file is bigger, not better — " +
+                            "a lossy re-encode cannot restore detail the source never had."
+                          : "A rate is produced by re-encoding the audio. The picture is copied over untouched."}
+                      </p>
+                    </div>
+
+                    <div className="@2xl:col-span-2">
+                      <Checkbox
+                        label="Enhance the audio"
+                        description="Levels the loudness to -14 LUFS, the target the streaming services use, so a quiet recording and a loud one end up at the same volume. The audio is re-encoded for it."
+                        checked={enhanceAudio}
+                        onChange={(event) => setEnhanceAudio(event.target.checked)}
+                      />
+                    </div>
                   </>
                 )}
 
                 <div>
-                  <Label>Output folder</Label>
+                  <Label hint="your default — change it in Settings">Output folder</Label>
                   <Input
                     value={outputDir}
                     onChange={(event) => setOutputDir(event.target.value)}
@@ -591,15 +726,20 @@ export function Downloader() {
                   />
                   <Button
                     variant="outline"
-                    className="mt-2"
+                    className="mt-2 shrink-0"
                     onClick={() => void pickFolder()}
                     icon={<FolderOpen className="size-4" aria-hidden />}
                   >
                     Browse
                   </Button>
+                  <p className="mt-1.5 text-[11px] text-muted">
+                    The download goes here. Pick a folder once and it is used from then
+                    on — the operating system's own Downloads folder is the starting
+                    point.
+                  </p>
                 </div>
 
-                <div className="sm:col-span-2">
+                <div className="@2xl:col-span-2">
                   <Label hint="{title}, {creator}, {quality}, {date}, {index}">
                     Filename template
                   </Label>
@@ -610,14 +750,14 @@ export function Downloader() {
                   />
                   <p className="mt-1.5 text-[11px] text-muted">
                     Preview:{" "}
-                    <span className="font-mono">{filenamePreview}</span>
+                    <span className="break-all font-mono">{filenamePreview}</span>
                   </p>
                 </div>
               </div>
 
               {/* Transcode settings */}
               {mode === "TRANSCODE" && !isAudioOnly ? (
-                <div className="grid gap-4 sm:grid-cols-2">
+                <div className="grid gap-4 @2xl:grid-cols-2">
                   <div>
                     <Label hint="codec">Video codec</Label>
                     <Select
@@ -750,7 +890,7 @@ export function Downloader() {
                   {customFormat.trim() ? (
                     <>
                       The source will be fetched with the custom selector{" "}
-                      <span className="font-mono text-text">{customFormat.trim()}</span>. This
+                      <span className="break-all font-mono text-text">{customFormat.trim()}</span>. This
                       overrides the stream selection above.
                     </>
                   ) : isAudioOnly ? (
@@ -761,6 +901,14 @@ export function Downloader() {
                       </strong>
                       {audioBitrate ? ` at ${audioBitrate} kbps` : ""}. The video stream is
                       discarded.
+                      {audioBitrate && sourceBitrate && Number(audioBitrate) > sourceBitrate ? (
+                        <>
+                          {" "}
+                          That rate is above the source's own {sourceBitrate} kbps, so the audio
+                          is re-encoded: the file is bigger, and no detail the source did not
+                          have can come back. Choose FLAC or WAV to keep every bit.
+                        </>
+                      ) : null}
                     </>
                   ) : mode === "TRANSCODE" ? (
                     <>
@@ -779,6 +927,7 @@ export function Downloader() {
                       <strong className="text-text">{container.toUpperCase()}</strong> container
                       without re-encoding. Quality is unchanged; the container has to support
                       the source codecs.
+                      {audioNote}
                     </>
                   ) : willMerge ? (
                     <>
@@ -786,12 +935,13 @@ export function Downloader() {
                       {selectedAudio?.quality_label}) streams will be downloaded and{" "}
                       <strong className="text-text">merged</strong> into {container.toUpperCase()}
                       . Streams are copied without re-encoding where the container allows it.
+                      {audioNote}
                     </>
                   ) : (
                     <>
                       A single combined stream will be downloaded directly as{" "}
-                      <strong className="text-text">{container.toUpperCase()}</strong>. No
-                      re-encoding is performed.
+                      <strong className="text-text">{container.toUpperCase()}</strong>.
+                      {audioNote || " No re-encoding is performed."}
                     </>
                   )}
                 </div>

@@ -21,11 +21,25 @@ resolved at runtime rather than bundled.
 | Field | Value |
 |---|---|
 | Component | VyDrill application code |
-| Licence | MIT — see [`../LICENSE`](../LICENSE) |
-| Copyright | VyDrill Contributors |
+| Licence | Proprietary — VyDrill Educational Use Licence, see [`../LICENSE`](../LICENSE) |
+| Copyright | Sandeep Lohani |
+| Contact | osdev.admin@gmail.com |
 
-The MIT licence is compatible with the LGPL-3.0-or-later FFmpeg build and with
-the permissive licences of every other dependency listed here.
+VyDrill itself is **not** open source. It is provided for educational,
+research, study, evaluation and personal non-commercial use only, and it
+may not be decompiled, reverse engineered, modified, sold or distributed
+without the Developer's prior written permission. The full terms are in
+[`../LICENSE`](../LICENSE), and they are also shown in the "Terms & Legal"
+screen inside the application.
+
+Permission, questions about the licence, and reports of a fault are all
+sent to **osdev.admin@gmail.com**. The address is shown in the licence
+itself, on the "Terms & Legal" screen and on the Diagnostics screen.
+
+Every third-party component listed below is licensed separately by its own
+authors and under its own terms. Those licences are unaffected by VyDrill's
+own licence, and nothing in it restricts the use of a component that is
+licensed under its own terms.
 
 ---
 

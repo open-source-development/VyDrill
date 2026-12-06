@@ -6,7 +6,7 @@
  */
 
 import { useCallback, useEffect, useState } from "react";
-import { Check, FolderOpen, Monitor, Moon, Sun } from "lucide-react";
+import { AlertTriangle, Check, FolderOpen, Monitor, Moon, Sun } from "lucide-react";
 
 import {
   Alert,
@@ -70,7 +70,7 @@ export function SettingsScreen() {
 
   if (!settings) {
     return (
-      <div className="mx-auto max-w-3xl space-y-4 p-6">
+      <div className="mx-auto max-w-3xl space-y-4 p-4 sm:p-6">
         <Card>
           <CardBody className="space-y-2">
             <Skeleton className="h-16 w-full" />
@@ -82,7 +82,7 @@ export function SettingsScreen() {
   }
 
   return (
-    <div className="mx-auto max-w-3xl space-y-4 p-6 pb-10">
+    <div className="mx-auto max-w-3xl space-y-4 p-4 sm:p-6 pb-10">
       {error ? <Alert tone="error">{error}</Alert> : null}
       {saved ? (
         <Alert tone="success" icon={<Check className="size-4" />}>
@@ -145,7 +145,7 @@ export function SettingsScreen() {
         <CardHeader title="Storage" description="Where downloads and files are written." />
         <CardBody className="space-y-4">
           <div>
-            <Label>Default output folder</Label>
+            <Label hint="used by every single download">Default output folder</Label>
             <div className="flex gap-2">
               <Input
                 value={settings.output_dir}
@@ -158,6 +158,24 @@ export function SettingsScreen() {
                 Browse
               </Button>
             </div>
+            <p className="mt-1.5 text-[11px] text-muted">
+              A single video is written here without asking. The system&apos;s own
+              Downloads folder is{" "}
+              {settings.default_output_dir ? (
+                <span className="break-all font-mono text-text">{settings.default_output_dir}</span>
+              ) : null}
+              {settings.default_output_dir ? " — " : ""}
+              {settings.default_output_dir &&
+              settings.default_output_dir !== settings.output_dir ? (
+                <button
+                  type="button"
+                  onClick={() => void update({ output_dir: settings.default_output_dir! })}
+                  className="font-medium text-primary hover:underline"
+                >
+                  Use it
+                </button>
+              ) : null}
+            </p>
           </div>
 
           <div>
@@ -196,7 +214,7 @@ export function SettingsScreen() {
           description="Concurrency is conservative by default to protect CPU, memory and disk."
         />
         <CardBody className="space-y-4">
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid gap-4 @2xl:grid-cols-2">
             <div>
               <Label hint="recommended: 2">Simultaneous downloads</Label>
               <Select
@@ -296,7 +314,7 @@ export function SettingsScreen() {
             ))}
           </div>
 
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid gap-4 @2xl:grid-cols-2">
             <div>
               <Label>Custom ffmpeg path</Label>
               <Input
@@ -354,6 +372,38 @@ export function SettingsScreen() {
               </Badge>
             ) : null}
           </div>
+
+          {/*
+            The challenge solver is the other half of the same arrangement:
+            the runtime executes it. Without it YouTube answers with a ladder
+            of still pictures instead of the video, so it is reported here
+            rather than only in the failure message.
+          */}
+          <div className="flex items-center gap-3 rounded-lg border border-border px-3 py-2">
+            <Badge tone={status?.javascript.solver_available ? "success" : "warning"}>
+              {status?.javascript.solver_available ? "Ready" : "Not found"}
+            </Badge>
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-medium">Challenge solver</p>
+              <p className="truncate font-mono text-[10px] text-muted">
+                {status?.javascript.solver_available
+                  ? `${status.javascript.solver_package} ${
+                      status.javascript.solver_version ?? ""
+                    }`.trim()
+                  : (status?.javascript.solver_error ??
+                    `Install it with: pip install ${status?.javascript.solver_package}`)}
+              </p>
+            </div>
+          </div>
+
+          {status?.javascript.solver_available === false &&
+          status?.javascript.available ? (
+            <Alert tone="warning" icon={<AlertTriangle className="size-4" />}>
+              Without the challenge solver, sites such as YouTube answer with still
+              images instead of a video, and the download fails. Install it with:{" "}
+              <code className="font-mono">pip install {status.javascript.solver_package}</code>
+            </Alert>
+          ) : null}
 
           <div>
             <Label hint="Deno, Node.js 22+, Bun or QuickJS">Custom runtime path</Label>

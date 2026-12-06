@@ -109,5 +109,10 @@ class GenericAdapter(YtDlpAdapter):
             cancel_event=cancel_event,
         )
         if raw.get("_type") == "playlist":
-            return build_playlist_info(raw, adapter_key=self.capabilities.key, url=url)
+            return build_playlist_info(
+                raw,
+                adapter_key=self.capabilities.key,
+                url=url,
+                entry_url=self.playlist_entry_url,
+            )
         return build_media_info(raw, adapter_key=self.capabilities.key)

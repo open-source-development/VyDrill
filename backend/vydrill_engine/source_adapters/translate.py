@@ -12,6 +12,7 @@ authentication or any other access control.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from ..domain.errors import (
@@ -28,27 +29,203 @@ from ..domain.models import (
     PlaylistInfo,
 )
 
+#: Extensions and format ids that carry a ladder of still pictures rather
+#: than a playable stream.
+#:
+#: A site that withholds its real streams — because a bot check failed, or
+#: because its JavaScript challenge could not be solved — answers with a
+#: *storyboard*: a series of still frames stitched into one file. yt-dlp
+#: reports this as "Only images are available for download" and then refuses
+#: to download anything, which leaves the user with a failure whose cause is
+#: nowhere in the message.
+_STORYBOARD_EXTENSIONS = frozenset({"mhtml", "sb", "storyboard"})
+
+#: Containers that yt-dlp commonly reports without inspecting the codecs.
+#:
+#: A direct link to an MP4 or MP3 is a complete, playable source even when
+#: the extractor did not probe the file. The codec fields are then absent,
+#: but the media kind can still be established from the container.
+_DIRECT_VIDEO_EXTENSIONS = frozenset(
+    {
+        "3gp",
+        "avi",
+        "flv",
+        "m4v",
+        "mkv",
+        "mov",
+        "mp4",
+        "mpeg",
+        "mpg",
+        "ts",
+        "webm",
+    }
+)
+_DIRECT_AUDIO_EXTENSIONS = frozenset(
+    {
+        "aac",
+        "flac",
+        "m4a",
+        "mp3",
+        "oga",
+        "ogg",
+        "opus",
+        "wav",
+    }
+)
+
+
+def detect_storyboard_only(raw: dict[str, Any]) -> bool:
+    """Whether the source offered pictures but no playable media.
+
+    Returns ``True`` only when the source answered with a storyboard and
+    nothing else. A source with no formats at all is a different problem and
+    is reported as such.
+    """
+    formats = raw.get("formats")
+    if not isinstance(formats, list) or not formats:
+        return False
+
+    has_media = False
+    has_storyboard = False
+    for entry in formats:
+        if not isinstance(entry, dict):
+            continue
+        vcodec = entry.get("vcodec")
+        acodec = entry.get("acodec")
+        if (vcodec and vcodec != "none") or (acodec and acodec != "none"):
+            has_media = True
+            break
+        extension = str(entry.get("ext") or "").lower()
+        format_id = str(entry.get("format_id") or "").lower()
+        if extension in _STORYBOARD_EXTENSIONS or format_id.startswith("sb"):
+            has_storyboard = True
+
+    return has_storyboard and not has_media
+
 
 def translate_error(exc: Exception, *, source_label: str = "The source") -> SourceError:
     """Map a yt-dlp failure onto VyDrill's error taxonomy."""
     message = str(exc)
     lowered = message.lower()
 
+    if (
+        "certificate verify failed" in lowered
+        or "unable to get local issuer certificate" in lowered
+        or "ssl certificate" in lowered
+    ):
+        return SourceError(
+            "The source could not be reached over a verified HTTPS connection: "
+            + message[:300],
+            code="SOURCE_TLS_FAILED",
+            retryable=True,
+        )
+
+    # Access controls are checked before challenge wording. A combined
+    # yt-dlp message must not turn a private, age-gated or otherwise
+    # restricted item into a retryable JavaScript challenge.
     if "drm" in lowered:
         return SourcePermissionError(
             "This media is DRM-protected and cannot be downloaded.",
             code="SOURCE_DRM_PROTECTED",
         )
-    if "private video" in lowered or "sign in" in lowered or "login required" in lowered:
+    if (
+        "age-restricted" in lowered
+        or "age restricted" in lowered
+        or "confirm your age" in lowered
+        or "age verification" in lowered
+    ):
+        return SourcePermissionError(
+            "This media is age-restricted and cannot be downloaded.",
+            code="SOURCE_AGE_RESTRICTED",
+        )
+    if "private video" in lowered:
         return SourcePermissionError(
             "This media is private or requires sign-in; VyDrill will not bypass "
             "access controls.",
             code="SOURCE_ACCESS_RESTRICTED",
         )
-    if "members-only" in lowered or "join this channel" in lowered:
+    if (
+        "members-only" in lowered
+        or "members only" in lowered
+        or "join this channel" in lowered
+    ):
         return SourcePermissionError(
             "This media is members-only and cannot be downloaded.",
             code="SOURCE_MEMBERS_ONLY",
+        )
+    if (
+        ("geo" in lowered and "restrict" in lowered)
+        or "geo-block" in lowered
+        or "geo block" in lowered
+        or "not available in your country" in lowered
+    ):
+        return SourcePermissionError(
+            "This media is not available from your location.",
+            code="SOURCE_GEO_BLOCKED",
+        )
+    if (
+        "copyright" in lowered
+        or "account associated with this video has been terminated" in lowered
+    ):
+        return SourcePermissionError(
+            "This media is unavailable for copyright reasons.",
+            code="SOURCE_COPYRIGHT_BLOCKED",
+        )
+
+    # This is explicitly a browser challenge, not an ordinary sign-in
+    # requirement. It is the one sign-in-like failure that a JavaScript
+    # runtime may legitimately retry.
+    if (
+        "not a bot" in lowered
+        or "not-a-bot" in lowered
+        or "non-bot" in lowered
+        or "bot confirmation" in lowered
+    ):
+        return SourceError(
+            f"{source_label} presented a bot-confirmation challenge that could "
+            "not be completed.",
+            code="SOURCE_CHALLENGE_FAILED",
+            retryable=True,
+        )
+
+    if (
+        "sign in" in lowered
+        or "sign-in" in lowered
+        or "login required" in lowered
+        or "login-required" in lowered
+        or "log in required" in lowered
+    ):
+        return SourcePermissionError(
+            "This media is private or requires sign-in; VyDrill will not bypass "
+            "access controls.",
+            code="SOURCE_ACCESS_RESTRICTED",
+        )
+
+    if "only images are available" in lowered:
+        # The source withheld its streams. The adapter replaces this with a
+        # message that names the missing piece; this is the fallback.
+        return SourceError(
+            f"{source_label} returned only still images instead of a video. "
+            "Its JavaScript challenge could not be solved, so the real streams "
+            "were withheld.",
+            code="SOURCE_CHALLENGE_FAILED",
+            retryable=True,
+        )
+    if "requested format is not available" in lowered:
+        return SourceError(
+            f"{source_label} did not offer the requested format. It may only be "
+            "publishing still images, which means its JavaScript challenge could "
+            "not be solved.",
+            code="SOURCE_CHALLENGE_FAILED",
+            retryable=True,
+        )
+    if "challenge solving failed" in lowered or "nsig extraction failed" in lowered:
+        return SourceError(
+            f"{source_label} could not be read because its JavaScript challenge "
+            "could not be solved. A JavaScript runtime and the challenge solver "
+            "are both required.",
+            code="SOURCE_CHALLENGE_FAILED",
+            retryable=True,
         )
     if "unsupported url" in lowered:
         return SourceNotSupportedError(f"{source_label} does not support this URL.")
@@ -62,21 +239,6 @@ def translate_error(exc: Exception, *, source_label: str = "The source") -> Sour
             code="SOURCE_RATE_LIMITED",
             retryable=True,
         )
-    if "geo" in lowered and "restricted" in lowered:
-        return SourcePermissionError(
-            "This media is not available from your location.",
-            code="SOURCE_GEO_BLOCKED",
-        )
-    if "age" in lowered and ("restricted" in lowered or "confirm" in lowered):
-        return SourcePermissionError(
-            "This media is age-restricted and cannot be downloaded.",
-            code="SOURCE_AGE_RESTRICTED",
-        )
-    if "copyright" in lowered or "account associated with this video has been terminated" in lowered:
-        return SourcePermissionError(
-            "This media is unavailable for copyright reasons.",
-            code="SOURCE_COPYRIGHT_BLOCKED",
-        )
     return SourceError(
         f"Could not read this media from {source_label}: {message[:300]}",
         code="SOURCE_EXTRACTION_FAILED",
@@ -86,11 +248,31 @@ def translate_error(exc: Exception, *, source_label: str = "The source") -> Sour
 
 def build_media_info(raw: dict[str, Any], *, adapter_key: str) -> MediaInfo:
     """Convert a yt-dlp info dictionary into a :class:`MediaInfo`."""
+    raw_formats = raw.get("formats")
     formats = [
         built
-        for built in (build_format(f) for f in (raw.get("formats") or []))
+        for built in (
+            build_format(entry)
+            for entry in (raw_formats if isinstance(raw_formats, list) else [])
+        )
         if built is not None
     ]
+
+    # Some direct-file extractors report the one playable format at the top
+    # level and leave ``formats`` empty. Others put the same format in the
+    # list but leave both codec fields empty because they did not probe the
+    # file. Neither shape means that the source has no media; keeping the
+    # direct format lets the player hand it to the browser (or have FFmpeg
+    # make a conservative copy for an old WebView).
+    if not formats:
+        direct = build_format(raw)
+        has_direct_media = bool(
+            raw.get("direct")
+            or raw.get("video_ext")
+            or raw.get("audio_ext")
+        )
+        if direct is not None and has_direct_media:
+            formats.append(direct)
 
     source_key = str(raw.get("id") or raw.get("url") or "")
 
@@ -117,7 +299,7 @@ def build_media_info(raw: dict[str, Any], *, adapter_key: str) -> MediaInfo:
 def build_format(raw: dict[str, Any]) -> MediaFormat | None:
     """Convert one yt-dlp format entry into a :class:`MediaFormat`."""
     format_id = raw.get("format_id")
-    if not format_id:
+    if format_id is None or format_id == "":
         return None
 
     vcodec = raw.get("vcodec")
@@ -132,7 +314,23 @@ def build_format(raw: dict[str, Any]) -> MediaFormat | None:
     elif has_audio:
         kind = MediaKind.AUDIO_ONLY
     else:
-        return None
+        # Direct-file extractors often know the container without probing
+        # the codecs. Their format is still playable; the compatibility
+        # writer can conservatively transcode it when the old WebView needs
+        # a profile it is known to understand.
+        video_ext = str(raw.get("video_ext") or "").lower().lstrip(".")
+        audio_ext = str(raw.get("audio_ext") or "").lower().lstrip(".")
+        extension = str(raw.get("ext") or "").lower().lstrip(".")
+        if video_ext and video_ext != "none":
+            kind = MediaKind.VIDEO
+        elif audio_ext and audio_ext != "none":
+            kind = MediaKind.AUDIO_ONLY
+        elif extension in _DIRECT_VIDEO_EXTENSIONS:
+            kind = MediaKind.VIDEO
+        elif extension in _DIRECT_AUDIO_EXTENSIONS:
+            kind = MediaKind.AUDIO_ONLY
+        else:
+            return None
 
     filesize = raw.get("filesize") or raw.get("filesize_approx")
     width = raw.get("width")
@@ -179,13 +377,35 @@ def build_format(raw: dict[str, Any]) -> MediaFormat | None:
     )
 
 
+def playlist_entry_url(entry: dict[str, Any]) -> str:
+    """Return the URL one item of a playlist can be opened with.
+
+    yt-dlp reports the bare identifier of an item in ``url`` — the video ID
+    for YouTube, for example — and that identifier cannot be handed back to
+    the extractor on its own. The page URL is the one that can: it is what
+    the user copied out of the browser in the first place.
+    """
+    for key in ("webpage_url", "original_url"):
+        value = entry.get(key)
+        if value:
+            return str(value)
+    return str(entry.get("url") or "")
+
+
 def build_playlist_info(
     raw: dict[str, Any],
     *,
     adapter_key: str,
     url: str,
+    entry_url: Callable[[dict[str, Any]], str] | None = None,
 ) -> PlaylistInfo:
-    """Convert a yt-dlp playlist dictionary into a :class:`PlaylistInfo`."""
+    """Convert a yt-dlp playlist dictionary into a :class:`PlaylistInfo`.
+
+    ``entry_url`` resolves the URL of one item. A source that reports a bare
+    identifier instead of a URL hands in a resolver of its own, so every item
+    of the list can be opened again.
+    """
+    resolve = entry_url or playlist_entry_url
     entries: list[PlaylistEntry] = []
     for ordinal, entry in enumerate(raw.get("entries") or []):
         if not entry:
@@ -195,7 +415,7 @@ def build_playlist_info(
                 source_key=str(entry.get("id") or entry.get("url") or f"item-{ordinal}"),
                 ordinal=ordinal,
                 title=str(entry.get("title") or f"Item {ordinal + 1}"),
-                url=str(entry.get("url") or entry.get("webpage_url") or ""),
+                url=resolve(entry),
                 duration=entry.get("duration"),
                 thumbnail=entry.get("thumbnail"),
                 creator=entry.get("uploader") or entry.get("channel"),

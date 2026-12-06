@@ -10,6 +10,14 @@
  */
 
 :root {
+  /*
+   * The colour scheme tells the browser which palette to paint its own
+   * widgets with — the drop-down menus of the native selects above all.
+   * Without it the operating system paints them with its own colours, which
+   * on a dark interface means a white menu with white text in it: the menu
+   * is there, but nothing in it can be read.
+   */
+  color-scheme: light;
   --background: #f5f6fc;
   --surface: #ffffff;
   --surface-raised: #ffffff;
@@ -34,11 +42,16 @@
   --error-soft: #fbe6e8;
   --info: #2c6bbd;
   --info-soft: #e4eefa;
+  /* The author's mark. A warm bronze that stands apart from the violet and
+     teal of the brand, and stays legible on both themes. */
+  --signature: #8a4b00;
+  --signature-soft: #fdf1dc;
   --shadow: 0 1px 2px rgb(32 34 56 / 0.06), 0 4px 12px rgb(32 34 56 / 0.06);
   --shadow-lg: 0 8px 32px rgb(32 34 56 / 0.12);
 }
 
 .dark {
+  color-scheme: dark;
   --background: #171827;
   --surface: #202235;
   --surface-raised: #272a40;
@@ -63,6 +76,8 @@
   --error-soft: #3d1c22;
   --info: #6ba8ec;
   --info-soft: #17293d;
+  --signature: #ffc24d;
+  --signature-soft: #33270f;
   --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 4px 12px rgb(0 0 0 / 0.25);
   --shadow-lg: 0 8px 32px rgb(0 0 0 / 0.45);
 }
@@ -92,6 +107,8 @@
   --color-error-soft: var(--error-soft);
   --color-info: var(--info);
   --color-info-soft: var(--info-soft);
+  --color-signature: var(--signature);
+  --color-signature-soft: var(--signature-soft);
 
   --font-sans:
     "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue",
@@ -101,6 +118,23 @@
 
 * {
   border-color: var(--border);
+}
+
+/*
+ * The items of a native drop-down are painted by the browser, and they are
+ * painted with the browser's own palette rather than the page's. Giving
+ * them the page's colours is what keeps them readable: without it, a dark
+ * interface shows a white menu whose items are white as well, so the menu
+ * opens but nothing in it can be read.
+ */
+select option {
+  background-color: var(--surface);
+  color: var(--text);
+}
+
+select option:checked {
+  background-color: var(--primary);
+  color: var(--primary-foreground);
 }
 
 html,
@@ -134,6 +168,11 @@ body {
 }
 
 /* Scrollbars */
+/* The standard property keeps the bar visible on WebKitGTK, whose overlay
+   scrollbars otherwise auto-hide and make the page look unscrollable. */
+* {
+  scrollbar-color: var(--border-strong) transparent;
+}
 ::-webkit-scrollbar {
   width: 10px;
   height: 10px;
@@ -152,6 +191,78 @@ body {
 
 @utility scrollbar-thin {
   scrollbar-width: thin;
+}
+
+/*
+ * The player's sliders.
+ *
+ * The browser's own range control draws its own track, which would hide the
+ * bar that shows how much of the video has arrived. The track is therefore
+ * transparent and the fill is drawn behind the control instead.
+ */
+.vydrill-seek,
+.vydrill-volume {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+  /*
+   * A horizontal slider owns the pointer gesture. Without this, a touch
+   * screen may scroll the whole Stream screen while the user is dragging
+   * the seek bar, which can move the player out of view underneath them.
+   */
+  touch-action: none;
+}
+
+.vydrill-seek {
+  height: 1rem;
+}
+
+.vydrill-volume {
+  height: 0.75rem;
+}
+
+.vydrill-seek::-webkit-slider-runnable-track,
+.vydrill-volume::-webkit-slider-runnable-track {
+  height: 0.375rem;
+  background: transparent;
+}
+
+.vydrill-seek::-moz-range-track,
+.vydrill-volume::-moz-range-track {
+  height: 0.375rem;
+  background: transparent;
+}
+
+.vydrill-seek::-webkit-slider-thumb,
+.vydrill-volume::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 0.75rem;
+  width: 0.75rem;
+  margin-top: -0.1875rem;
+  border-radius: 9999px;
+  background: var(--primary);
+  border: 2px solid var(--surface);
+}
+
+.vydrill-volume::-webkit-slider-thumb {
+  background: #ffffff;
+  border-color: #0d0e16;
+}
+
+.vydrill-seek::-moz-range-thumb,
+.vydrill-volume::-moz-range-thumb {
+  height: 0.75rem;
+  width: 0.75rem;
+  border-radius: 9999px;
+  background: var(--primary);
+  border: 2px solid var(--surface);
+}
+
+.vydrill-volume::-moz-range-thumb {
+  background: #ffffff;
+  border-color: #0d0e16;
 }
 
 /* Respect the user's reduced-motion preference. */

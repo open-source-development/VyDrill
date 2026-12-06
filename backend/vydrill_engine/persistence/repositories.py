@@ -471,3 +471,46 @@ class LibraryRepository:
         """Remove the library record only. The media file is never deleted."""
         self.db.execute("DELETE FROM library_item WHERE id = ?", (library_id,))
         self.db.commit()
+
+    def remove_for_output(self, output_id: str) -> None:
+        """Remove every library record that points at one output file."""
+        self.db.execute("DELETE FROM library_item WHERE output_file_id = ?", (output_id,))
+        self.db.commit()
+
+    def find_by_path(self, path: str) -> dict[str, Any] | None:
+        """Return the library record for a media path, if there is one."""
+        return self._find_one("o.path = ?", (path,))
+
+    def find_by_library_id(self, library_id: str) -> dict[str, Any] | None:
+        """Return the library record with this id, if there is one."""
+        return self._find_one("l.id = ?", (library_id,))
+
+    def _find_one(self, clause: str, params: tuple[Any, ...]) -> dict[str, Any] | None:
+        """Return one library record joined with its output file."""
+        row = self.db.query_one(
+            f"""
+            SELECT l.*, o.path, o.size_bytes, o.container, o.video_codec, o.audio_codec,
+                   o.verified_at
+            FROM library_item l
+            JOIN output_file o ON o.id = l.output_file_id
+            WHERE {clause}
+            LIMIT 1
+            """,
+            params,
+        )
+        if row is None:
+            return None
+        return {
+            "id": row["id"],
+            "output_file_id": row["output_file_id"],
+            "title": row["title"],
+            "path": row["path"],
+            "size_bytes": row["size_bytes"],
+            "container": row["container"],
+            "video_codec": row["video_codec"],
+            "audio_codec": row["audio_codec"],
+            "verified_at": row["verified_at"],
+            "missing": bool(row["missing"]),
+            "tags": json.loads(row["tags_json"] or "[]"),
+            "last_seen_at": row["last_seen_at"],
+        }

@@ -3,6 +3,9 @@
 These cover the state machine contract from architecture §4.1 and the playlist
 ownership rule: a playlist parent drives its children, so an item is never
 downloaded twice.
+
+The offline adapter and the stubbed download live in ``conftest.py``, so
+they are shared with the deletion tests.
 """
 
 from __future__ import annotations
@@ -12,159 +15,17 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from _support import DownloadRecorder
 
 from vydrill_engine.application.job_service import _find_produced_file
 from vydrill_engine.domain.jobs import JobState
 from vydrill_engine.domain.models import (
     JobConfig,
-    MediaFormat,
-    MediaInfo,
-    MediaKind,
-    MediaProbe,
-    PlaylistEntry,
-    PlaylistInfo,
     ProcessingMode,
 )
-from vydrill_engine.source_adapters.base import AdapterCapabilities, SourceAdapter
 
 VIDEO_URL = "https://example.test/watch/one"
 PLAYLIST_URL = "https://example.test/playlist/two"
-
-
-class FakeAdapter(SourceAdapter):
-    """An in-memory adapter that never touches the network."""
-
-    capabilities = AdapterCapabilities(
-        key="fake",
-        display_name="Fake",
-        hosts=["example.test"],
-        supports_playlists=True,
-    )
-
-    def __init__(self) -> None:
-        self.discover_calls: list[str] = []
-
-    def matches(self, url: str) -> bool:
-        return "example.test" in url
-
-    def _info(self, url: str, title: str) -> MediaInfo:
-        return MediaInfo(
-            source_key=url.rsplit("/", 1)[-1],
-            url=url,
-            title=title,
-            adapter_key="fake",
-            duration=10.0,
-            formats=[
-                MediaFormat(
-                    format_id="v1",
-                    kind=MediaKind.VIDEO_ONLY,
-                    ext="mp4",
-                    height=720,
-                    vcodec="avc1",
-                ),
-                MediaFormat(
-                    format_id="a1",
-                    kind=MediaKind.AUDIO_ONLY,
-                    ext="m4a",
-                    abr=128,
-                    acodec="mp4a",
-                ),
-            ],
-        )
-
-    def discover(self, url: str, *, cancel_event: threading.Event | None = None) -> MediaInfo:
-        self.discover_calls.append(url)
-        slug = url.rsplit("/", 1)[-1]
-        # "item-2" -> "Item 2" so the title matches the playlist entry.
-        title = "Item " + slug.rsplit("-", 1)[-1] if slug.startswith("item-") else f"Item {slug}"
-        return self._info(url, title)
-
-    def discover_playlist(
-        self, url: str, *, cancel_event: threading.Event | None = None
-    ) -> PlaylistInfo:
-        return PlaylistInfo(
-            source_key="pl1",
-            title="My Playlist",
-            url=url,
-            adapter_key="fake",
-            entries=[
-                PlaylistEntry(
-                    source_key=f"item-{index}",
-                    ordinal=index - 1,
-                    title=f"Item {index}",
-                    url=f"https://example.test/watch/item-{index}",
-                )
-                for index in range(1, 4)
-            ],
-        )
-
-
-class DownloadRecorder(list):
-    """Records the calls made by the stubbed download and verifier.
-
-    The recorder *is* the list of downloaded job ids, so the existing
-    assertions keep working; ``verify_calls`` holds the keyword arguments
-    every verification was made with.
-    """
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.verify_calls: list[dict[str, Any]] = []
-
-
-@pytest.fixture()
-def fake_adapter(app):
-    """Replace the registered YouTube adapter with an offline fake."""
-    adapter = FakeAdapter()
-    app.registry.register(adapter)
-    return adapter
-
-
-@pytest.fixture()
-def patched_download(app, monkeypatch):
-    """Stub out the network download and the probe of the produced file."""
-    calls = DownloadRecorder()
-
-    def fake_download(adapter, info, config, output_path, job, cancel_event):
-        calls.append(job.id)
-        path = Path(output_path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"fake-media-bytes")
-        return path
-
-    def fake_post_process(job, info, config, output_path, cancel_event):
-        return Path(output_path)
-
-    def fake_verify(
-        path,
-        *,
-        expect_video=True,
-        expect_audio=True,
-        expect_media=True,
-        expected_duration=None,
-    ):
-        calls.verify_calls.append(
-            {
-                "path": str(path),
-                "expect_video": expect_video,
-                "expect_audio": expect_audio,
-                "expect_media": expect_media,
-            }
-        )
-        target = Path(path)
-        return MediaProbe(
-            path=str(target),
-            duration=10.0,
-            size_bytes=target.stat().st_size,
-            format_name="mp4",
-            video_streams=[{"codec_name": "h264"}] if expect_video else [],
-            audio_streams=[{"codec_name": "aac"}] if expect_audio else [],
-        )
-
-    monkeypatch.setattr(app.jobs, "_download", fake_download)
-    monkeypatch.setattr(app.jobs, "_post_process", fake_post_process)
-    monkeypatch.setattr(app.jobs.verifier, "verify", fake_verify)
-    return calls
 
 
 def _config(output_dir: Path, url: str = VIDEO_URL, **kwargs: Any) -> JobConfig:
@@ -513,3 +374,39 @@ def test_playlist_selection_ignores_unknown_names(app, fake_adapter, tmp_path):
         playlist, _config(tmp_path, PLAYLIST_URL), ["does-not-exist"]
     )
     assert children == []
+
+
+# -- where the file is written ------------------------------------------------
+
+
+def test_a_download_without_a_destination_uses_the_system_downloads_folder(
+    app, fake_adapter, patched_download, tmp_path, monkeypatch
+):
+    """A job that names no destination still has to land somewhere sensible.
+
+    An empty path would otherwise mean "the folder the application happens
+    to be started in", which is never what the user meant.
+    """
+    import vydrill_engine.application.job_service as job_service
+
+    downloads = tmp_path / "Downloads"
+    monkeypatch.setattr(job_service, "default_download_dir", lambda: downloads)
+
+    job = app.jobs.create_job(_config(""))
+    app.jobs.execute(job.id, threading.Event())
+
+    stored = app.job_repo.get(job.id)
+    assert stored.state == JobState.COMPLETED
+    outputs = app.output_repo.list_for_job(job.id)
+    assert outputs
+    assert Path(outputs[0].path).parent == downloads
+
+
+def test_a_named_destination_is_never_overridden(app, fake_adapter, patched_download, tmp_path):
+    """The folder the user chose is the one the file goes into."""
+    job = app.jobs.create_job(_config(tmp_path))
+    app.jobs.execute(job.id, threading.Event())
+
+    outputs = app.output_repo.list_for_job(job.id)
+    assert outputs
+    assert Path(outputs[0].path).parent == tmp_path

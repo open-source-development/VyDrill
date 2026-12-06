@@ -22,12 +22,22 @@ PROTOCOL_VERSION = 1
 #: Maximum size of a single protocol message.
 MAX_MESSAGE_BYTES = 8 * 1024 * 1024
 
+#: The encoding the protocol frames are written in.
+#:
+#: The frames are UTF-8 by definition — a title may carry any character — but
+#: the standard streams of a Windows process are opened with the *locale*
+#: codec (cp1252 on a Western installation).  A frame that carries a
+#: character the locale codec cannot represent would then fail to be written
+#: at all, and the host would wait for an answer that never comes.
+PROTOCOL_ENCODING = "utf-8"
+
 #: Message types the host may send.
 REQUEST_TYPES = frozenset(
     {
         "app.get_status",
         "source.validate_url",
         "source.discover",
+        "source.search",
         "source.list",
         "job.create",
         "job.list",
@@ -48,6 +58,8 @@ REQUEST_TYPES = frozenset(
         "diagnostics.export",
         "diagnostics.health",
         "capabilities.get",
+        "clipboard.read_text",
+        "clipboard.write_text",
         "ping",
     }
 )
@@ -136,6 +148,22 @@ def encode(message: dict[str, Any]) -> bytes:
     return data + b"\n"
 
 
+def _utf8_stream(stream: TextIO) -> TextIO:
+    """Make a standard stream carry UTF-8 rather than the locale codec.
+
+    A stream that cannot be reconfigured — an in-memory buffer in a test, a
+    stream that is already closed — is returned unchanged.
+    """
+    reconfigure = getattr(stream, "reconfigure", None)
+    if reconfigure is None:
+        return stream
+    try:
+        reconfigure(encoding=PROTOCOL_ENCODING, errors="replace")
+    except (ValueError, OSError, AttributeError):
+        return stream
+    return stream
+
+
 def decode(line: str | bytes) -> dict[str, Any]:
     """Parse and validate one inbound frame.
 
@@ -175,8 +203,8 @@ class Channel:
     """Reads requests and writes responses/events over a pair of streams."""
 
     def __init__(self, reader: TextIO | None = None, writer: TextIO | None = None) -> None:
-        self.reader = reader or sys.stdin
-        self.writer = writer or sys.stdout
+        self.reader = _utf8_stream(reader if reader is not None else sys.stdin)
+        self.writer = _utf8_stream(writer if writer is not None else sys.stdout)
 
     def read_request(self) -> Request | None:
         """Read the next request. Returns None at end of stream."""

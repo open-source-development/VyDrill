@@ -107,23 +107,25 @@ export function CardHeader({
   return (
     <div
       className={cn(
-        "flex items-start justify-between gap-4 border-b border-border px-5 py-4",
+        "flex flex-wrap items-start justify-between gap-3 border-b border-border px-4 py-4 sm:px-5",
         className,
       )}
     >
-      <div className="min-w-0">
+      <div className="min-w-[12rem] flex-1">
         <h2 className="text-sm font-semibold text-text">{title}</h2>
         {description ? (
-          <p className="mt-0.5 text-xs text-muted">{description}</p>
+          <p className="mt-0.5 text-xs leading-relaxed text-muted">{description}</p>
         ) : null}
       </div>
-      {actions ? <div className="flex shrink-0 items-center gap-2">{actions}</div> : null}
+      {actions ? (
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">{actions}</div>
+      ) : null}
     </div>
   );
 }
 
 export function CardBody({ className, children }: { className?: string; children: ReactNode }) {
-  return <div className={cn("px-5 py-4", className)}>{children}</div>;
+  return <div className={cn("px-4 py-4 sm:px-5", className)}>{children}</div>;
 }
 
 // -- Form controls ----------------------------------------------------------
@@ -155,7 +157,7 @@ export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputE
       <input
         ref={ref}
         className={cn(
-          "h-9 w-full rounded-lg border border-border bg-surface px-3 text-sm text-text",
+          "h-9 w-full min-w-0 rounded-lg border border-border bg-surface px-3 text-sm text-text",
           "placeholder:text-muted/60 transition-colors",
           "focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/25",
           "disabled:cursor-not-allowed disabled:opacity-60",
@@ -173,7 +175,7 @@ export const Select = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLSel
       <select
         ref={ref}
         className={cn(
-          "h-9 w-full cursor-pointer appearance-none rounded-lg border border-border",
+          "h-9 w-full min-w-0 cursor-pointer appearance-none rounded-lg border border-border",
           "bg-surface bg-[length:14px] bg-[right_0.6rem_center] bg-no-repeat px-3 pr-8",
           "text-sm text-text transition-colors",
           "focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/25",
@@ -329,7 +331,7 @@ export function EmptyState({
   return (
     <div
       className={cn(
-        "flex flex-col items-center justify-center px-6 py-14 text-center",
+        "flex flex-col items-center justify-center px-4 py-8 text-center sm:px-6 sm:py-14",
         className,
       )}
     >
@@ -372,7 +374,7 @@ export function Alert({
       )}
     >
       {icon ? <span className="mt-0.5 shrink-0">{icon}</span> : null}
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 break-words">
         {title ? <p className="mb-0.5 font-semibold">{title}</p> : null}
         {children}
       </div>

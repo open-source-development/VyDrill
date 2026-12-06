@@ -1,7 +1,10 @@
 # Security and Privacy
 
-VyDrill is a local-first desktop application. It has no account system, no
-cloud backend and no telemetry. This document describes the threats it is
+VyDrill is a local-first native desktop application. Its exact production
+frontend can also be opened in a modern browser on the same machine through
+the local bridge; that browser is another client of the same Python process,
+not a hosted service or a second application. VyDrill has no account system,
+no cloud backend and no telemetry. This document describes the threats it is
 designed against and the controls that address them.
 
 ---
@@ -88,25 +91,33 @@ Tests: `backend/tests/test_filenames.py`, `backend/tests/test_processing_pipelin
 ### 2.4 The local bridge
 
 The desktop shell serves the interface over HTTP on the loopback interface.
-That is a real local attack surface, and it is defended on several
-independent layers.
+The native window and a modern browser on the same machine are clients of
+this one bridge and reach the same local engine. This is a real local attack
+surface, and it is defended on several independent layers.
 
 | Control | Implementation |
 | ------- | -------------- |
-| Loopback bind | The server binds to `127.0.0.1` on an OS-assigned port. It is never reachable from the network. |
-| Per-session token | A random 32-byte token is generated at startup and required on every request except the health probe. It is compared with `secrets.compare_digest`. |
-| Token hygiene | The token is handed to the interface in the opening URL, stored in `sessionStorage` and removed from the address bar. It never appears in a log. |
-| `Host` validation | A request whose `Host` header is not a loopback name is refused, which blocks DNS rebinding. |
-| `Origin` validation | A present `Origin` header must also be a loopback host, which blocks a cross-site request from a page in the user's browser. |
+| Loopback bind | The server binds to `127.0.0.1` on an OS-assigned port or on the exact port selected with `--port`. It is never reachable from the network. |
+| Plain-root bootstrap | A direct local browser GET of `/` or `/index.html` serves the **real production application** and installs the per-session private cookie described below. The token is not required in the address bar. This root response is not a mock or preview. |
+| Per-session token | A random 32-byte token is generated at startup. It is compared with `secrets.compare_digest` and authorises the application assets, commands, event stream and media routes. |
+| Protected-resource credential | Application assets, commands, SSE events and media bytes require either the private session cookie or the explicit token (`X-VyDrill-Token`, or the `token` query parameter where a request cannot carry a header). The cookie is `HttpOnly` and `SameSite=Strict`, so page scripts cannot read it and it is not sent on cross-site requests. |
+| Token hygiene | The native window may use a tokenized opening URL; the ordinary browser entry uses the plain root URL and never puts the token in the address bar. The token is never written to a log. |
+| Native-window access | The native desktop window continues to work and may use its tokenized opening URL. Its ordinary script, stylesheet, image and media requests use the same session cookie or explicit-token path as a browser. |
+| One application and backend | The browser loads the exact production frontend bundle and uses the same Python engine, bridge, stream sessions, queue, files, downloads, settings, clipboard and dialog commands as the native window. There is no mock backend, hosted or remote service, or separate browser build. |
+| `Host` validation | A request whose `Host` header is not a loopback name is refused, which blocks DNS rebinding. This applies to the root, assets and protected routes alike. |
+| `Origin` validation | A present `Origin` header must also be a loopback host, which blocks a cross-site request from a page in the user's browser. This applies to every route, the root included. |
 | No CORS | The bridge sends no `Access-Control-*` header, so another origin cannot read any response. |
-| Content-Security-Policy | The served interface carries `default-src 'self'` with explicit allowances; scripts are `'self'`-only. |
+| Content-Security-Policy | The served interface carries `default-src 'self'` with explicit allowances; scripts are `'self'`-only. The one inline script — the theme script that runs before the first paint — is allowed by its SHA-256 hash, never by `'unsafe-inline'`. |
 | Confined static serving | A static path that resolves outside the asset directory is refused. |
 | Bounded payloads | A request body over 8 MiB is refused and the connection is closed. |
 | Strict JSON | A body that is not a JSON object is refused. |
 | No dispatch of its own | The bridge performs no command routing. It forwards the name to the engine's allowlist and returns the engine's answer unchanged. |
 | `X-Content-Type-Options` | Every response carries `nosniff`. |
 
-Tests: `apps/desktop/shell/tests/test_bridge.py`.
+The health probe remains token-free, and the plain root is the local
+bootstrap described above. Every other application asset and protected route
+follows the cookie-or-token rule. Tests:
+`apps/desktop/shell/tests/test_bridge.py`.
 
 ### 2.5 IPC abuse
 

@@ -16,8 +16,8 @@
         "title": "VyDrill — From Stream to Storage",
         "width": 1280,
         "height": 820,
-        "minWidth": 960,
-        "minHeight": 620,
+        "minWidth": 800,
+        "minHeight": 600,
         "resizable": true,
         "center": true,
         "theme": null

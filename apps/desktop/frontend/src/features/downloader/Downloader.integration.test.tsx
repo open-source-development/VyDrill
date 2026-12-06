@@ -158,4 +158,97 @@ describe("Downloader screen against the real engine", () => {
     expect(probed.probe.video_streams.length).toBeGreaterThan(0);
     expect(probed.probe.audio_streams.length).toBeGreaterThan(0);
   }, 420_000);
+
+  it("gives a downloaded video the same enhanced audio as the stream", async () => {
+    render(<Downloader />);
+
+    // -- 1. Paste a URL and inspect it ------------------------------------
+    const urlInput = await screen.findByLabelText("Source URL", undefined, { timeout: 30_000 });
+    fireEvent.change(urlInput, { target: { value: VIDEO_URL } });
+    fireEvent.click(screen.getByRole("button", { name: /inspect/i }));
+    await screen.findByText(VIDEO_TITLE, undefined, { timeout: 120_000 });
+
+    // -- 2. Point the output at a scratch folder ---------------------------
+    const outputInput = screen.getByPlaceholderText("/path/to/downloads");
+    const outputDir = join(engine.root, "enhanced-downloads");
+    mkdirSync(outputDir, { recursive: true });
+    fireEvent.change(outputInput, { target: { value: outputDir } });
+
+    // -- 3. Ask for 320 kbps and for the loudness to be levelled -----------
+    // The source's own audio is Opus; the improved sound is AAC, exactly as
+    // the live stream's is.
+    const selects = screen.getAllByRole("combobox") as HTMLSelectElement[];
+    const qualitySelect = selects.find((select) =>
+      Array.from(select.options).some((option) => option.value === "320"),
+    );
+    expect(qualitySelect).toBeDefined();
+    fireEvent.change(qualitySelect!, { target: { value: "320" } });
+
+    fireEvent.click(screen.getByLabelText(/Enhance the audio/));
+
+    // The screen says what it will do — the sound is re-encoded, the
+    // picture is copied over.
+    expect(screen.getByText(/levelled to -14 LUFS and carried at 320 kbps/i)).toBeInTheDocument();
+
+    // -- 4. Enqueue --------------------------------------------------------
+    const enqueueButton = screen.getByRole("button", { name: /add to queue/i });
+    await waitFor(() => expect(enqueueButton).not.toBeDisabled());
+    fireEvent.click(enqueueButton);
+
+    await waitFor(
+      () => expect(screen.getByText(/added to the queue/i)).toBeInTheDocument(),
+      { timeout: 60_000 },
+    );
+
+    // -- 5. The job runs to completion in the engine -----------------------
+    const job = await waitFor(
+      async () => {
+        const listed = await engine.send<{
+          jobs: Array<{
+            id: string;
+            state: string;
+            error_code?: string | null;
+            error_message?: string | null;
+          }>;
+        }>("job.list", {});
+
+        const completed = listed.jobs.filter((entry) => entry.state === "COMPLETED");
+        const broken = listed.jobs.find(
+          (entry) => entry.state === "FAILED" || entry.state === "CANCELLED",
+        );
+        if (broken) {
+          throw new Error(
+            `the job ended as ${broken.state}: ${broken.error_code ?? ""} ${broken.error_message ?? ""}\n${engine.logs()}`,
+          );
+        }
+        // The first test's job is also in the list; wait for a second one.
+        if (completed.length < 2) {
+          throw new Error("the enhanced job has not completed yet");
+        }
+        return completed[completed.length - 1];
+      },
+      { timeout: 240_000, interval: 1_000 },
+    );
+    expect(job.state).toBe("COMPLETED");
+
+    // -- 6. The file kept the name it was given ---------------------------
+    const files = readdirSync(outputDir).filter((name) => !name.endsWith(".part"));
+    expect(files).toContain(`${VIDEO_TITLE}.mp4`);
+    // No working file is left behind.
+    expect(files.filter((name) => name.includes("vydrill-improving"))).toHaveLength(0);
+    expect(files.filter((name) => name.includes("converted"))).toHaveLength(0);
+
+    // -- 7. The sound was improved, the picture was not --------------------
+    const probed = await engine.send<{
+      probe: {
+        video_streams: Array<{ codec_name?: string }>;
+        audio_streams: Array<{ codec_name?: string; bit_rate?: number }>;
+      };
+    }>("media.probe", { path: join(outputDir, `${VIDEO_TITLE}.mp4`) });
+
+    expect(probed.probe.video_streams.length).toBeGreaterThan(0);
+    expect(probed.probe.audio_streams.length).toBeGreaterThan(0);
+    // The source carries Opus; the improved sound is AAC, as the stream's is.
+    expect(probed.probe.audio_streams[0].codec_name).toBe("aac");
+  }, 420_000);
 });

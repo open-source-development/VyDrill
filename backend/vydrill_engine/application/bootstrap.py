@@ -20,7 +20,8 @@ from .. import APP_NAME, APP_TAGLINE, __version__
 from ..diagnostics.logging import get_logger, setup_logging
 from ..domain.jobs import JobState
 from ..download.worker import WorkerPool
-from ..media.capabilities import CapabilitySnapshot, probe_capabilities
+from ..media.capabilities import CapabilitySnapshot, probe_audio_bitrates, probe_capabilities
+from ..media.formats import advertised_audio_bitrate_ladders
 from ..media.probe import MediaProbeService
 from ..media.process import MediaProcessService
 from ..media.verify import OutputVerifier
@@ -34,20 +35,40 @@ from ..persistence.repositories import (
 )
 from ..platform.binaries import BinaryManager
 from ..platform.js_runtime import js_runtime_health
-from ..platform.paths import AppPaths, detect_arch, detect_platform, resolve_paths
+from ..platform.paths import (
+    AppPaths,
+    default_download_dir,
+    detect_arch,
+    detect_platform,
+    resolve_paths,
+)
+from ..platform.updater import ComponentUpdater
 from ..source_adapters.generic import GenericAdapter
 from ..source_adapters.registry import SourceRegistry
 from ..source_adapters.youtube import YouTubeAdapter
+from ..streaming.stream_service import StreamService
 from .discovery import DiscoveryService
 from .job_service import JobService
 from .url_policy import UrlPolicyService
 
 logger = get_logger("bootstrap")
 
+#: Android startup is latency-sensitive, so capability discovery and audio
+#: calibration together get a small, explicit budget. The same budget covers
+#: every subprocess and every calibration worker.
+ANDROID_CAPABILITY_PROBE_BUDGET_SECONDS = 12.0
+
+#: Desktop builds can afford a longer, but still bounded, startup probe.
+DESKTOP_CAPABILITY_PROBE_BUDGET_SECONDS = 60.0
+
 #: Settings defaults. Keys match the allowlist in ``settings.update``.
 DEFAULT_SETTINGS: dict[str, Any] = {
     "theme": "system",  # light | dark | system
-    "output_dir": "",
+    # The operating system's own Downloads folder. A person should not have
+    # to name a destination before every single download — the folder the
+    # system already keeps its downloads in is the obvious one, and it can
+    # be changed in Settings.
+    "output_dir": str(default_download_dir()),
     "download_concurrency": 2,
     "transcode_concurrency": 1,
     "filename_template": "{title}.{ext}",
@@ -65,10 +86,25 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "write_subtitles": False,
     "subtitle_languages": [],
     "telemetry": False,
+    # The acceptance of the VyDrill Educational Use Licence is recorded with
+    # the settings, so the application can show when the terms were accepted
+    # and which version of them it was.
+    "legal_terms_accepted": False,
+    "legal_terms_version": None,
 }
 
 #: Settings keys the UI is allowed to change.
 SETTINGS_ALLOWLIST = frozenset(DEFAULT_SETTINGS.keys())
+
+#: Settings the engine presents but does not store.
+#:
+#: They are conveniences rather than settings: the folder the operating
+#: system keeps its downloads in, for one. The engine puts them among the
+#: settings so that the interface can show them, and a client that sends
+#: the settings back as it received them must not be told that it is wrong.
+#: They are therefore ignored when they arrive — the real setting is
+#: ``output_dir``, and that one is stored as usual.
+READ_ONLY_SETTINGS = frozenset({"default_output_dir"})
 
 #: Sink for lifecycle events: ``(job_id, event_type, payload)``.
 EventSink = Callable[[str, str, dict[str, Any]], None]
@@ -129,6 +165,64 @@ class CapabilityHolder:
         return self.snapshot
 
 
+def _capability_probe_budget_seconds() -> float:
+    """Return the total startup budget for capability discovery."""
+    if detect_platform() == "android":
+        return ANDROID_CAPABILITY_PROBE_BUDGET_SECONDS
+    return DESKTOP_CAPABILITY_PROBE_BUDGET_SECONDS
+
+
+def _probe_runtime_capabilities(
+    binaries: BinaryManager,
+    *,
+    deadline: float | None = None,
+) -> CapabilitySnapshot:
+    """Probe capabilities and audio ceilings against one shared deadline.
+
+    The capability table and the audio calibration do not each receive a new
+    timeout. They share the absolute deadline created here, so every
+    subprocess timeout and every worker join is bounded by the same total
+    startup budget.
+    """
+    if deadline is None:
+        deadline = time.monotonic() + _capability_probe_budget_seconds()
+
+    try:
+        snapshot = probe_capabilities(binaries, deadline=deadline)
+    except Exception as exc:  # pragma: no cover - defensive
+        # Capability discovery is optional at startup. An unexpected probe
+        # failure must not prevent the application from opening.
+        logger.warning(
+            f"could not probe FFmpeg capabilities: {exc}",
+            extra={"component": "bootstrap"},
+        )
+        return CapabilitySnapshot(error=f"Could not probe FFmpeg capabilities: {exc}")
+
+    if not snapshot.available:
+        return snapshot
+
+    ladders = advertised_audio_bitrate_ladders(snapshot)
+    if not ladders:
+        return snapshot
+
+    try:
+        snapshot.audio_bitrates = probe_audio_bitrates(
+            str(binaries.ffmpeg_path()),
+            ladders,
+            deadline=deadline,
+        )
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.warning(
+            f"could not measure the audio bitrate ceilings: {exc}",
+            extra={"component": "bootstrap"},
+        )
+        return snapshot
+
+    if time.monotonic() >= deadline and snapshot.error is None:
+        snapshot.error = "Audio bitrate calibration timed out; the capability snapshot is partial."
+    return snapshot
+
+
 @dataclass(slots=True)
 class Application:
     """The composed engine application."""
@@ -152,6 +246,8 @@ class Application:
     capability_holder: CapabilityHolder
     started_at: float
     events: EventDispatcher
+    stream: StreamService
+    updater: ComponentUpdater
     user_javascript_path: str | None = None
 
     @property
@@ -165,7 +261,7 @@ class Application:
 
     def refresh_capabilities(self) -> CapabilitySnapshot:
         """Re-probe FFmpeg capabilities and publish the new snapshot."""
-        snapshot = probe_capabilities(self.binaries)
+        snapshot = _probe_runtime_capabilities(self.binaries)
         self.capability_holder.snapshot = snapshot
         return snapshot
 
@@ -179,6 +275,7 @@ class Application:
     def stop(self) -> None:
         """Gracefully stop the engine."""
         self.worker_pool.stop(timeout=10.0)
+        self.stream.stop()
         self.db.close()
 
     # -- recovery -----------------------------------------------------------
@@ -280,6 +377,22 @@ class Application:
         }
 
 
+#: The environment variable that turns the engine into the YouTube player.
+YOUTUBE_ONLY_ENV = "VYDRILL_YOUTUBE_ONLY"
+
+#: The values of that variable that mean "yes".
+TRUTHY_VALUES = frozenset({"1", "true", "yes", "on"})
+
+
+def youtube_only_is_requested() -> bool:
+    """Whether the engine should serve YouTube and nothing else.
+
+    The YouTube application ships with this set, so the sources it does not
+    use are never even composed.
+    """
+    return os.environ.get(YOUTUBE_ONLY_ENV, "").strip().lower() in TRUTHY_VALUES
+
+
 def build_application(
     *,
     data_root: str | None = None,
@@ -326,6 +439,20 @@ def build_application(
             ),
         ]
     )
+
+    # The YouTube application is built for one source.  Dropping the others
+    # means a link to any other site is refused with a clear message
+    # instead of being opened by an extractor the user never asked for.
+    if youtube_only_is_requested():
+        registry = SourceRegistry(
+            [
+                YouTubeAdapter(
+                    proxy=settings.get("proxy"),
+                    cookies_from_browser=settings.get("cookies_from_browser"),
+                    js_runtime_path=settings.get("user_javascript_path"),
+                )
+            ]
+        )
 
     source_repo = SourceRepository(db)
     for adapter in registry.adapters:
@@ -374,6 +501,17 @@ def build_application(
 
     discovery = DiscoveryService(registry, url_policy)
 
+    stream = StreamService(
+        registry=registry,
+        cache_dir=paths.cache / "streams",
+        url_policy=url_policy,
+        binaries=binaries,
+        capabilities=capability_holder,
+        on_event=events.emit,
+    )
+
+    updater = ComponentUpdater(binaries=binaries)
+
     worker_pool = WorkerPool(
         executor=job_service,
         concurrency=max(1, int(settings.get("download_concurrency") or 2)),
@@ -381,7 +519,7 @@ def build_application(
         on_event=events.emit,
     )
 
-    capabilities = probe_capabilities(binaries)
+    capabilities = _probe_runtime_capabilities(binaries)
     capability_holder.snapshot = capabilities
     if not capabilities.available:
         logger.warning(
@@ -409,6 +547,8 @@ def build_application(
         capability_holder=capability_holder,
         started_at=time.time(),
         events=events,
+        stream=stream,
+        updater=updater,
         user_javascript_path=settings.get("user_javascript_path"),
     )
 

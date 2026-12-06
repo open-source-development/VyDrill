@@ -1,14 +1,17 @@
 """FFmpeg / FFprobe binary resolution and health checking (architecture §10.4).
 
-VyDrill ships **no** per-OS binaries, so the external tools are resolved at
-runtime instead. The resolution order is:
+The desktop builds do not ship per-OS binaries, so the external tools are
+resolved at runtime there.  The Android APK does package ABI-specific native
+executables and exports their exact paths before Python starts. The resolution
+order is:
 
 1. A user-configured external path (advanced setting, validated).
-2. Binaries already provisioned by the ``static-ffmpeg`` Python package
+2. On Android, the exact FFmpeg/FFprobe executables packaged in the APK.
+3. Binaries already provisioned by the ``static-ffmpeg`` Python package
    (pip-installable, selects the right build for the running OS/CPU).
-3. A binary staged in the repository's ``tools/ffmpeg/binaries`` folder
+4. A binary staged in the repository's ``tools/ffmpeg/binaries`` folder
    (development builds).
-4. Any ``ffmpeg`` / ``ffprobe`` found on ``PATH``.
+5. Any ``ffmpeg`` / ``ffprobe`` found on ``PATH``.
 
 The resolver never downloads and executes a replacement binary silently
 (architecture §10.4). Provisioning through ``static-ffmpeg`` is an **explicit**
@@ -31,13 +34,24 @@ from pathlib import Path
 from typing import Any
 
 from ..domain.errors import BinaryNotFoundError
+from .android import FFMPEG_PATH_ENV, FFPROBE_PATH_ENV, NATIVE_LIBRARY_DIR_ENV
 from .paths import detect_arch, detect_platform
+from .text_output import TOOL_OUTPUT_ENCODING, TOOL_OUTPUT_ERRORS
 
 FFMPEG = "ffmpeg"
 FFPROBE = "ffprobe"
 
+#: Native executable names used by python-for-android in the APK's native
+#: library directory.  The ``.so`` suffix does not make these ordinary
+#: libraries: each file has a program entry point and Android installs it
+#: with executable permissions.
+ANDROID_BINARY_NAMES = {
+    FFMPEG: "libffmpegbin.so",
+    FFPROBE: "libffprobebin.so",
+}
+
 #: Executable filename per platform.
-EXE_NAME = {"windows": ".exe", "macos": "", "linux": ""}
+EXE_NAME = {"windows": ".exe", "macos": "", "linux": "", "android": ""}
 
 #: Provenance labels reported in the diagnostics screen.
 SOURCE_USER = "user"
@@ -91,19 +105,47 @@ class BinaryManager:
     # -- candidate discovery ------------------------------------------------
 
     def _bundled_candidates(self, stem: str) -> list[Path]:
-        """Repository-local binaries, used by development builds."""
-        if not self.bundled_dir:
-            return []
+        """Repository-local and Android-packaged binaries."""
+        candidates: list[Path] = []
         target = f"{detect_platform()}-{detect_arch()}"
-        candidates = [
-            self.bundled_dir / target / _exe(stem),
-            self.bundled_dir / _exe(stem),
-        ]
+        if detect_platform() == "android":
+            # Modern p4a builds keep native executables in the ABI-specific
+            # native-library directory.  The activity exports that directory,
+            # but the path is also accepted as a fallback for a shell started
+            # without the custom activity.
+            native_dir = os.environ.get(NATIVE_LIBRARY_DIR_ENV, "").strip()
+            if native_dir:
+                candidates.append(
+                    Path(native_dir) / ANDROID_BINARY_NAMES.get(stem, _exe(stem))
+                )
+
+            # Older p4a builds exposed the same executables through executable
+            # symlinks in the app's private .bin folder.
+            app_path = os.environ.get("ANDROID_APP_PATH", "").strip()
+            if app_path:
+                candidates.append(Path(app_path) / ".bin" / _exe(stem))
+
+        if self.bundled_dir:
+            candidates.extend(
+                [
+                    self.bundled_dir / target / _exe(stem),
+                    self.bundled_dir / _exe(stem),
+                ]
+            )
         # A frozen build may sit in ../bin/ or ../lib/ relative to itself.
         exe_dir = Path(__file__).resolve().parent
         for rel in ("../bin", "../lib", "."):
             candidates.append((exe_dir / rel / target / _exe(stem)).resolve())
         return candidates
+
+    @staticmethod
+    def _environment_candidate(stem: str) -> Path | None:
+        """Return the exact Android executable path exported by the activity."""
+        if detect_platform() != "android":
+            return None
+        variable = FFMPEG_PATH_ENV if stem == FFMPEG else FFPROBE_PATH_ENV
+        value = os.environ.get(variable, "").strip()
+        return Path(value).expanduser() if value else None
 
     @staticmethod
     def _static_candidates(stem: str) -> list[Path]:
@@ -146,26 +188,42 @@ class BinaryManager:
             candidate = Path(user_path).expanduser()
             if candidate.is_file() and os.access(candidate, os.X_OK):
                 status.found = True
-                status.path = str(candidate.resolve())
+                # Keep the invocation path.  Resolving a symlink is useful
+                # for identity, but it can hide the name a caller expects to
+                # invoke.  Android's p4a layout is exactly that case:
+                # ``.bin/ffmpeg`` points at ``lib/<abi>/libffmpegbin.so``.
+                status.path = str(candidate.absolute())
                 status.source = SOURCE_USER
                 status.version = self._probe_version(candidate)
                 return status
             status.error = f"Configured {stem} path is not an executable file: {user_path}"
             return status
 
-        # 2. static-ffmpeg (already provisioned; never downloaded implicitly).
-        for candidate in self._static_candidates(stem):
-            resolved = self._accept(candidate, status, SOURCE_STATIC)
+        # 2. The exact executable packaged in the Android APK.  This path is
+        # exported by VyDrillActivity and is already ABI-correct.
+        environment_candidate = self._environment_candidate(stem)
+        if environment_candidate is not None:
+            resolved = self._accept(environment_candidate, status, SOURCE_BUNDLED)
             if resolved:
                 return status
 
-        # 3. Repository-local development build.
+        # 3. static-ffmpeg (already provisioned; never downloaded implicitly).
+        # Android must use the native binaries packaged in the APK first: the
+        # host's static-ffmpeg build is for a desktop Linux ABI and cannot run
+        # inside the Android process.
+        if detect_platform() != "android":
+            for candidate in self._static_candidates(stem):
+                resolved = self._accept(candidate, status, SOURCE_STATIC)
+                if resolved:
+                    return status
+
+        # 4. Repository-local development build or Android-packaged binary.
         for candidate in self._bundled_candidates(stem):
             resolved = self._accept(candidate, status, SOURCE_BUNDLED)
             if resolved:
                 return status
 
-        # 4. System PATH.
+        # 5. System PATH.
         system = shutil.which(stem)
         if system:
             status.found = True
@@ -198,7 +256,9 @@ class BinaryManager:
             return False
 
         status.found = True
-        status.path = str(candidate.resolve())
+        # Preserve a symlink's invocation name.  See the note in ``_resolve``:
+        # the path is handed to yt-dlp and may also be shown in diagnostics.
+        status.path = str(candidate.absolute())
         status.source = source
         status.version = self._probe_version(candidate)
         return True
@@ -210,7 +270,8 @@ class BinaryManager:
             result = subprocess.run(
                 [str(executable), "-version"],
                 capture_output=True,
-                text=True,
+                encoding=TOOL_OUTPUT_ENCODING,
+                errors=TOOL_OUTPUT_ERRORS,
                 timeout=15,
                 check=False,
             )
@@ -308,11 +369,18 @@ class BinaryManager:
                 retryable=True,
             ) from exc
 
+        # ``static-ffmpeg`` hands back a ``(ffmpeg, ffprobe)`` pair, not a
+        # mapping. It is named here so the payload says which is which.
+        ffmpeg_exe, ffprobe_exe = executables
+
         self.invalidate()
         return {
             "ok": True,
             "platform": self._static_ffmpeg_platform(),
-            "executables": {k: str(v) for k, v in executables.items()},
+            "executables": {
+                FFMPEG: str(ffmpeg_exe),
+                FFPROBE: str(ffprobe_exe),
+            },
             "health": self.health(),
         }
 

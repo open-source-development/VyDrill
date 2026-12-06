@@ -9,10 +9,19 @@ from __future__ import annotations
 import threading
 from typing import Any
 
-from ..domain.errors import SourceNotSupportedError
-from ..domain.models import MediaInfo, PlaylistInfo
+from ..domain.errors import InvalidOptionError, SourceNotSupportedError
+from ..domain.models import MediaInfo, PlaylistInfo, SourceSearchResult
 from ..source_adapters.registry import SourceRegistry
 from .url_policy import UrlPolicyService
+
+#: The adapter used for the Stream screen's integrated source search.
+SEARCH_ADAPTER_KEY = "youtube"
+
+#: The longest search query the engine accepts.
+MAX_SEARCH_QUERY_LENGTH = 500
+
+#: The largest number of search results one request may ask for.
+MAX_SEARCH_RESULTS = 50
 
 
 class DiscoveryService:
@@ -65,6 +74,50 @@ class DiscoveryService:
         adapter = self.registry.resolve(url)
         return adapter.discover(url, cancel_event=cancel_event)
 
+    def search(
+        self,
+        query: str,
+        *,
+        limit: int = 10,
+        cancel_event: threading.Event | None = None,
+    ) -> list[SourceSearchResult]:
+        """Search the integrated source and return normalized candidates.
+
+        The query and result count are validated at the application boundary,
+        so every transport receives the same limits and error taxonomy.
+        """
+        if not isinstance(query, str):
+            raise InvalidOptionError(
+                "The search query must be text.",
+                details={"field": "query"},
+            )
+        clean_query = query.strip()
+        if not clean_query:
+            raise InvalidOptionError(
+                "Enter something to search for.",
+                details={"field": "query"},
+            )
+        if len(clean_query) > MAX_SEARCH_QUERY_LENGTH:
+            raise InvalidOptionError(
+                f"The search query may be at most {MAX_SEARCH_QUERY_LENGTH} characters.",
+                details={"field": "query", "max_length": MAX_SEARCH_QUERY_LENGTH},
+            )
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise InvalidOptionError(
+                "The number of search results must be a whole number.",
+                details={"field": "limit"},
+            )
+        if not 1 <= limit <= MAX_SEARCH_RESULTS:
+            raise InvalidOptionError(
+                f"The number of search results must be between 1 and {MAX_SEARCH_RESULTS}.",
+                details={"field": "limit", "min": 1, "max": MAX_SEARCH_RESULTS},
+            )
+
+        adapter = self.registry.get(SEARCH_ADAPTER_KEY)
+        if adapter is None or not self.registry.is_enabled(SEARCH_ADAPTER_KEY):
+            raise SourceNotSupportedError("YouTube search is not available.")
+        return adapter.search(clean_query, limit=limit, cancel_event=cancel_event)
+
     def discover_playlist(
         self, url: str, *, cancel_event: threading.Event | None = None
     ) -> PlaylistInfo:
@@ -76,6 +129,19 @@ class DiscoveryService:
                 f"{adapter.capabilities.display_name} does not support playlists."
             )
         return adapter.discover_playlist(url, cancel_event=cancel_event)
+
+    def discover_related(
+        self, url: str, *, cancel_event: threading.Event | None = None
+    ) -> PlaylistInfo:
+        """Discover the videos the source offers as a follow-up to this one.
+
+        A single video has no playlist of its own, so the player needs
+        something else to move on to when it ends. The source usually offers
+        exactly that — the items it puts next to the video.
+        """
+        self.url_policy.validate_or_raise(url)
+        adapter = self.registry.resolve(url)
+        return adapter.discover_related(url, cancel_event=cancel_event)
 
     def discover_auto(
         self, url: str, *, cancel_event: threading.Event | None = None

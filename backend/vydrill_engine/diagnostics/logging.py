@@ -133,6 +133,16 @@ def export_diagnostic_bundle(
 
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr(
+            "README.txt",
+            "VyDrill diagnostics bundle\n"
+            "===========================\n\n"
+            "This archive holds redacted logs, versions and job metadata. It\n"
+            "never contains credentials, cookies or complete URLs.\n\n"
+            "Attach it to an email to osdev.admin@gmail.com when reporting a\n"
+            "fault. Nothing is sent anywhere else, and VyDrill sends no\n"
+            "telemetry at all.\n",
+        )
+        archive.writestr(
             "diagnostics.json",
             json.dumps(
                 {
