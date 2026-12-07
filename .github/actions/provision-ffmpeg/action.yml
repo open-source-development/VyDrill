@@ -1,0 +1,38 @@
+name: Provision FFmpeg
+description: >-
+  Install the FFmpeg and FFprobe build that the engine expects, using the
+  package manager of the runner's operating system, and report its version.
+
+runs:
+  using: composite
+  steps:
+    # The engine needs FFmpeg and FFprobe to probe a file, to discover the
+    # formats it may offer and to convert anything.  The installers bundle
+    # them; a development machine installs them with the package manager.
+    # The test environment has to provide them too, or the media tests would
+    # quietly skip themselves and the coverage would silently disappear.
+    - name: Install FFmpeg (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y ffmpeg
+
+    - name: Install FFmpeg (macOS)
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        brew install ffmpeg || brew upgrade ffmpeg
+
+    - name: Install FFmpeg (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: choco install ffmpeg --no-progress -y
+
+    # The build that is actually installed is part of the diagnosis of every
+    # media failure, so it is printed before the tests run.
+    - name: Report the FFmpeg build
+      shell: bash
+      run: |
+        ffmpeg -version | head -n 1
+        ffprobe -version | head -n 1

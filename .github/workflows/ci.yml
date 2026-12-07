@@ -56,6 +56,13 @@ jobs:
   # --------------------------------------------------------------------------
   # The test suite runs on every supported operating system and on both
   # supported Python versions.
+  #
+  # The macOS leg lives in its own workflow — see `ci-macos.yml`.  The macOS
+  # runner pool is the scarcest resource in the hosted fleet: a job that waits
+  # for a runner can be cancelled by the platform before it is ever scheduled.
+  # Keeping the leg separate means that a starved runner can never hold this
+  # matrix hostage, and that this badge reflects the runners that are
+  # actually available.
   # --------------------------------------------------------------------------
   python:
     name: Python ${{ matrix.python-version }} (${{ matrix.os }})
@@ -64,7 +71,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
         python-version: ["3.11", "3.12"]
     steps:
       - uses: actions/checkout@v4
@@ -75,6 +82,9 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
           cache-dependency-path: pyproject.toml
+
+      - name: Provision FFmpeg
+        uses: ./.github/actions/provision-ffmpeg
 
       - name: Install dependencies
         run: |
@@ -95,64 +105,6 @@ jobs:
           path: |
             ${{ github.workspace }}/.ci-logs
             ${{ github.workspace }}/.ci-data/logs
-          retention-days: 7
-          if-no-files-found: ignore
-
-  ffmpeg:
-    name: FFmpeg media suite (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: pyproject.toml
-
-      - name: Install FFmpeg (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
-
-      - name: Install FFmpeg (macOS)
-        if: runner.os == 'macOS'
-        run: brew install ffmpeg || brew upgrade ffmpeg
-
-      - name: Install FFmpeg (Windows)
-        if: runner.os == 'Windows'
-        run: choco install ffmpeg --no-progress -y
-
-      - name: Report the FFmpeg build
-        shell: bash
-        run: |
-          ffmpeg -version | head -n 1
-          ffprobe -version | head -n 1
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
-
-      - name: Run the media and processing tests
-        shell: bash
-        env:
-          CI_TEST_LOG_FILE: ${{ github.workspace }}/.ci-logs/pytest-ffmpeg-${{ matrix.os }}.log
-        run: scripts/ci/summarise_test_output.sh "the media suite" python -m pytest -v backend/tests/test_media.py backend/tests/test_processing_pipeline.py
-
-      - name: Upload the test report on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: pytest-ffmpeg-${{ matrix.os }}
-          path: ${{ github.workspace }}/.ci-logs
           retention-days: 7
           if-no-files-found: ignore
 
@@ -180,10 +132,8 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
 
-      - name: Install FFmpeg
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
+      - name: Provision FFmpeg
+        uses: ./.github/actions/provision-ffmpeg
 
       # The frontend suite contains a live integration test that starts the
       # real Python engine, so the engine and its dependencies must be present.

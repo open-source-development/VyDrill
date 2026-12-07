@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`.github/actions/provision-ffmpeg`** — a composite action that installs
+  FFmpeg and FFprobe on a runner with the package manager of its operating
+  system, and reports the build that was installed.
 - **`docs/ARCHITECTURE.md`** — the public architecture document. It carries
   the section numbering that the source files, tests and documentation cite,
   so every `architecture §X` cross-reference in the tree resolves to a
@@ -36,8 +39,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Continuous integration provisions FFmpeg on every runner.** The engine
+  needs FFmpeg and FFprobe to probe a file, to discover the formats it may
+  offer and to convert anything. The media tests therefore skip themselves
+  when the tools are missing, which meant that a runner without FFmpeg
+  quietly ran less of the suite than it reported. The test matrix now
+  installs the tools, and the media suite is no longer a separate job: every
+  matrix leg runs the whole suite.
+- **The macOS leg moved into a workflow of its own** (`ci-macos.yml`). The
+  macOS runner pool is the scarcest resource in the hosted fleet, and a job
+  that waits for a runner can be cancelled by the platform before it is ever
+  scheduled. The leg now runs as a single job — plus a nightly schedule —
+  so that a starved runner can never turn the main matrix red.
 - The PEP 639 licence metadata (`LicenseRef-Proprietary` plus the bundled
   `LICENSE` file) replaces the deprecated `license = { text = … }` table.
+
+### Fixed
+
+- The FFmpeg capability probe no longer depends on the host machine having
+  FFprobe installed: the test that covers the Western-locale decode supplies
+  both tools itself, so it can no longer fail for a reason that has nothing
+  to do with the decoding.
 
 ---
 

@@ -1,0 +1,79 @@
+name: CI (macOS)
+
+# The macOS runner pool is the scarcest resource in the hosted fleet.  A job
+# that waits for one can be cancelled by the platform before it is ever
+# scheduled, and a cancelled job would otherwise turn the whole matrix red.
+#
+# The leg therefore lives in its own workflow, with a single job, so that:
+#
+#   * a starved runner can never hold the main matrix hostage — the main badge
+#     reflects the runners that are actually available;
+#   * the one job that does exist competes for a runner on its own, which is
+#     what gives it the best chance of being scheduled at all;
+#   * the leg can also run off-peak, on a schedule, when the pool is quiet.
+#
+# The job runs the whole suite, media tests included, because FFmpeg is
+# provisioned here just as it is in the main matrix.
+
+on:
+  workflow_dispatch:
+  schedule:
+    # 04:17 UTC — outside the European and the American working day.
+    - cron: "17 4 * * *"
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: "1"
+  # The engine writes its database, logs and cache here during the tests.
+  VYDRILL_DATA_ROOT: ${{ github.workspace }}/.ci-data
+  VYDRILL_CONFIG_ROOT: ${{ github.workspace }}/.ci-config
+
+jobs:
+  macos:
+    # One Python version: 3.12 is the version the release artefacts are built
+    # with.  The 3.11 leg is covered by the Linux and the Windows matrix.
+    name: Python 3.12 (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Provision FFmpeg
+        uses: ./.github/actions/provision-ffmpeg
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Test
+        shell: bash
+        env:
+          CI_TEST_LOG_FILE: ${{ github.workspace }}/.ci-logs/pytest-macos-py3.12.log
+        run: scripts/ci/summarise_test_output.sh "pytest" python -m pytest -v
+
+      - name: Upload the test report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-macos-py3.12
+          path: |
+            ${{ github.workspace }}/.ci-logs
+            ${{ github.workspace }}/.ci-data/logs
+          retention-days: 7
+          if-no-files-found: ignore

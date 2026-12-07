@@ -134,8 +134,13 @@ def test_capability_probing_survives_a_western_locale(
         "Encoders:\n V..... libx264             libx264 H.264 encoder\n"
         "Muxers:\n E.. mp4                 MP4 (MPEG-4 Part 14)\n",
     )
+    # The probe cross-checks the demuxers against FFprobe as well, so FFprobe
+    # is needed too.  Supplying both tools keeps the test independent of the
+    # machine it runs on: a workstation without FFmpeg installed must still
+    # be able to run it, and the test is about the decoding, not about FFmpeg.
+    ffprobe = _write_tool(tmp_path / "ffprobe", "Demuxers:\n D  mp4\n")
 
-    binaries = BinaryManager(user_ffmpeg=str(ffmpeg))
+    binaries = BinaryManager(user_ffmpeg=str(ffmpeg), user_ffprobe=str(ffprobe))
     snapshot = probe_capabilities(binaries)
 
     assert snapshot.available

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -23,6 +24,13 @@ from pathlib import Path
 import pytest
 
 BACKEND_ROOT = Path(__file__).resolve().parent.parent
+
+#: The video containers the sidecar offers are filtered by what the installed
+#: FFmpeg can actually mux.  The assertion therefore needs FFmpeg on the
+#: machine — the same convention the media suite already follows.
+FFMPEG_INSTALLED = (
+    shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
+)
 
 
 class SidecarProcess:
@@ -141,6 +149,10 @@ def test_sidecar_reports_status(sidecar: SidecarProcess) -> None:
     assert "queue" in payload
 
 
+@pytest.mark.skipif(
+    not FFMPEG_INSTALLED,
+    reason="FFmpeg/FFprobe are not installed",
+)
 def test_sidecar_lists_sources_and_capabilities(sidecar: SidecarProcess) -> None:
     response = sidecar.request("source.list")
     assert response["ok"] is True
