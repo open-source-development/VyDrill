@@ -155,7 +155,7 @@ body {
   overflow: hidden;
 }
 
-/* Visible focus for keyboard users (NFR-07). */
+/* Visible focus for keyboard users (architecture §7.1). */
 :focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 2px;

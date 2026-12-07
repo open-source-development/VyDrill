@@ -5,7 +5,6 @@ Repackage all artifacts after patching paths.py in the staged bundles.
 
 import os
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
@@ -21,7 +20,7 @@ os.chdir(REPO_ROOT)
 sys.path.insert(0, str(REPO_ROOT / "build" / "scripts"))
 
 # Import the packaging functions from build_installers.py
-from build_installers import (
+from build_installers import (  # noqa: E402
     _build_deb,
     _build_tar_xz,
     _run,
@@ -57,14 +56,14 @@ def _rebuild_linux():
             _repatch_paths_py(bundle_internal)
         
         # Rebuild .deb
-        if not _run(["dpkg-deb", "--version"], check=False).returncode == 0:
+        if _run(["dpkg-deb", "--version"], check=False).returncode != 0:
             print("  ERROR: dpkg-deb not found, skipping .deb")
         else:
-            print(f"  Building .deb...")
+            print("  Building .deb...")
             _build_deb(VERSION, arch, exe_path)
         
         # Rebuild .tar.xz
-        print(f"  Building .tar.xz...")
+        print("  Building .tar.xz...")
         _build_tar_xz(VERSION, arch, exe_path, "linux")
 
 
@@ -86,7 +85,7 @@ def _rebuild_windows_tar():
             _repatch_paths_py(bundle_internal)
         
         # Rebuild .tar.xz
-        print(f"  Building .tar.xz...")
+        print("  Building .tar.xz...")
         _build_tar_xz(VERSION, arch, exe_path, "windows")
 
 
@@ -139,7 +138,7 @@ def _rebuild_windows_msi():
         if msi_out.exists():
             msi_out.unlink()
         
-        print(f"  Building .msi with wixl...")
+        print("  Building .msi with wixl...")
         _run([
             sys.executable,
             str(wixl_script),

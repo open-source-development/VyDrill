@@ -101,10 +101,7 @@ def generate_wxs(staging: Path, icon: Path, arch: str, version: str) -> str:
     group_dirs: dict[str, str] = {}
 
     for rel_dir in sorted(by_directory):
-        if rel_dir == ".":
-            dir_id = "INSTALLFOLDER"
-        else:
-            dir_id = directories[rel_dir]
+        dir_id = "INSTALLFOLDER" if rel_dir == "." else directories[rel_dir]
 
         group_id = _safe_id("CGrp_", rel_dir)
         component_group_refs.append(f'      <ComponentGroupRef Id="{group_id}" />')

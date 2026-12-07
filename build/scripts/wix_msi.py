@@ -17,7 +17,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
-import shutil
 import subprocess
 import sys
 import uuid
@@ -69,7 +68,7 @@ def _collect_tree(staging: Path):
     return directories, files
 
 
-def _render_directories(staging: Path, directories: dict[str, str]) -> list[str]:
+def _render_directories(directories: dict[str, str]) -> list[str]:
     """Render the nested <Directory> tree under ProgramFilesFolder.
 
     WiX v4 expects ``Directory/@Name`` to be the path of the directory
@@ -130,7 +129,7 @@ def generate_wxs(staging: Path, icon: Path, arch: str, version: str, path_style:
                 f"      </Component>"
             )
 
-    dir_tree = "\n".join(_render_directories(staging, directories))
+    dir_tree = "\n".join(_render_directories(directories))
 
     # The icon is installed alongside the executable so the shortcuts can
     # reference it.  It is excluded from the generic file walk above to avoid
@@ -148,6 +147,7 @@ def generate_wxs(staging: Path, icon: Path, arch: str, version: str, path_style:
            Version="{version}"
            Manufacturer="{MANUFACTURER}"
            UpgradeCode="{UPGRADE_CODE}"
+           Platform="{platform}"
            Compressed="no">
     <SummaryInformation Description="{PRODUCT_DESCRIPTION}" Manufacturer="{MANUFACTURER}" />
 

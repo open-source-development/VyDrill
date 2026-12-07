@@ -10,13 +10,11 @@ _internal/gi_typelibs/.
 
 from __future__ import annotations
 
-import os
 import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
-
 
 # Core system libraries that must NEVER be bundled (will break on different distros/versions)
 CORE_SYSTEM_LIBS = {

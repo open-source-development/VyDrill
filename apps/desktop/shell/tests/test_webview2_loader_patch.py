@@ -91,7 +91,7 @@ def _run_helpers(source: str, *, pointer_bytes: int, interpreter_tag: str) -> li
         "struct": SimpleNamespace(calcsize=lambda _fmt: pointer_bytes),
         "sysconfig": SimpleNamespace(get_platform=lambda: interpreter_tag),
     }
-    exec(compile(_extract_helpers(source), "<patched>", "exec"), namespace)  # noqa: S102
+    exec(compile(_extract_helpers(source), "<patched>", "exec"), namespace)
     return list(namespace["_webview2_loader_platforms"]())  # type: ignore[operator]
 
 
@@ -160,7 +160,7 @@ def test_the_patch_survives_a_bundle_that_ships_one_loader_only(
         "struct": SimpleNamespace(calcsize=lambda _fmt: 4),
         "sysconfig": SimpleNamespace(get_platform=lambda: "win32"),
     }
-    exec(compile(block, "<patched>", "exec"), namespace)  # noqa: S102
+    exec(compile(block, "<patched>", "exec"), namespace)
 
     path = namespace["os"].environ["Path"]  # type: ignore[attr-defined]
     assert "win-x86" in path

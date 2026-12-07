@@ -28,9 +28,9 @@ was produced, and 1 otherwise.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
-import shutil
 import signal
 import subprocess
 import sys
@@ -138,7 +138,7 @@ def _pump(source, sink) -> None:
         pass
 
 
-def _env_for(args: argparse.Namespace, bundle: Path) -> dict[str, str]:
+def _env_for(args: argparse.Namespace) -> dict[str, str]:
     """The environment the bundle is launched with.
 
     The search path is emptied of anything that could hide a missing bundled
@@ -178,10 +178,8 @@ def _terminate(process: subprocess.Popen) -> None:
         try:
             os.killpg(os.getpgid(process.pid), signal.SIGKILL)
         except (ProcessLookupError, PermissionError, OSError):
-            try:
+            with contextlib.suppress(OSError):
                 process.kill()
-            except OSError:
-                pass
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -240,7 +238,7 @@ def main(argv: list[str] | None = None) -> int:
         config_for_app,
     ]
 
-    env = _env_for(args, bundle)
+    env = _env_for(args)
     print(f"launching: {' '.join(command)}")
 
     process = subprocess.Popen(
@@ -372,10 +370,8 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         _terminate(process)
         if process.stdout is not None:
-            try:
+            with contextlib.suppress(OSError):
                 process.stdout.close()
-            except OSError:
-                pass
         pump.join(timeout=5)
         log_file.close()
 

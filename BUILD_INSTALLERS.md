@@ -132,7 +132,13 @@ python build/scripts/build_installers.py --skip-deb --skip-msi --skip-tar
 | `--skip-tar` | Skip .tar.xz portable archive build |
 | `--arch amd64\|i386\|both` | Target architecture(s). Default `both` |
 | `--platform linux\|windows\|both` | Target platform(s). Default `both` |
-| `--onefile` | Build as single-file executable (PyInstaller `--onefile`) |
+
+The PyInstaller bundle is always a **one-directory** build. The engine, the
+JavaScript runtime, the challenge solver and FFmpeg are collected next to the
+executable, and the installers are built from that tree — a single-file
+executable would have to unpack them into a temporary directory on every
+start, which breaks the bundle health checks and the path assumptions in the
+shell.
 
 ---
 
@@ -164,7 +170,8 @@ python3 scripts/build_i386_linux.py --yes
 
 This script:
 1. Downloads the i386 Python runtime `.deb` packages
-2. Extracts them into a private prefix (`<python-prefix>/`)
+2. Extracts them into a private prefix (`$HOME/python312-i386/`, override
+   with `VYDRILL_I386_PYTHON_PREFIX`)
 3. Removes the PEP 668 marker so `pip` works
 4. Installs PyInstaller + dependencies directly into the extracted Python
 5. Stages the i386 PyGObject bindings via a `.pth` file
@@ -264,9 +271,9 @@ Full procedure, prerequisites and verification: **`BUILD_MACOS_RUNBOOK.md`**.
 `scripts/sign_installers.sh` handles the Linux and Windows formats:
 
 ```bash
-./scripts/sign_installers.sh \
+VYDRILL_CERT_PASS='...' ./scripts/sign_installers.sh \
     --gpg-key 1600BAA9C673E1A4 \
-    --cert certs/codesign.pfx --cert-pass <redacted> \
+    --cert certs/codesign.pfx \
     --ca-file certs/codesign.crt
 ```
 
@@ -274,11 +281,15 @@ Full procedure, prerequisites and verification: **`BUILD_MACOS_RUNBOOK.md`**.
 |--------|-------------|
 | `--gpg-key <key-id>` | GPG key for the `.deb` and `.tar.xz` signatures. Required |
 | `--cert <pfx>` | PKCS#12 certificate for the Authenticode `.msi` signature |
-| `--cert-pass <password>` | Password for the `.pfx` |
+| `--cert-pass <password>` | Password for the `.pfx`. Prefer `VYDRILL_CERT_PASS`; without either, the script prompts without echoing |
 | `--ca-file <crt>` | CA file used for the post-sign verification |
 | `--sign-role <role>` | `dpkg-sig` role. Default `builder` |
 | `--timestamp <url>` | RFC3161 timestamp server. Default `http://timestamp.digicert.com` |
 | `--skip-existing-msi` | Leave already-signed `.msi` files alone |
+
+The certificate password is a secret. It is never written to this
+repository, and the release pipeline reads it from the `VYDRILL_CERT_PASS`
+environment variable (or from a CI secret of the same name).
 
 The script is **idempotent**: stale `_gpg*` ar members are stripped from a
 `.deb` before re-signing, so a repeated run always leaves exactly one

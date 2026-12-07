@@ -5,8 +5,6 @@ The Adwaita icon theme is ~176MB and is always present on target systems.
 Excluding it keeps the bundle small. GTK will fall back to the system theme.
 """
 
-from pathlib import Path
-from PyInstaller.utils.hooks import collect_data_files
 
 # Override the default GTK hook data collection to skip /usr/share/icons
 # This hook is used via --additional-hooks-dir
@@ -21,7 +19,6 @@ from PyInstaller.utils.hooks import collect_data_files
 # collected data. Since we can't easily modify the upstream hook, we use
 # a runtime hook to delete the icons folder after collection.
 
-import sys
 
 # The hook returns an empty datas list for the icons — but PyInstaller
 # still processes the upstream hook. The cleanest way is to use a

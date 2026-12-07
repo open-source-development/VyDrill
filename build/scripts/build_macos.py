@@ -56,8 +56,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import bundle_audit  # noqa: E402
-import js_runtime_bundle  # noqa: E402
+import bundle_audit
+import js_runtime_bundle
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 INSTALLERS_DIR = REPO_ROOT / "apps" / "installers"
@@ -382,14 +382,16 @@ def _ffmpeg_platform_key(target_arch: str) -> str:
     return "darwin_arm64" if target_arch == "arm64" else "darwin"
 
 
-def _js_platform_key(target_arch: str) -> str:
+def _js_platform_key(_target_arch: str) -> str:
     """The ``js_runtime_bundle`` platform key for this architecture.
 
     The JavaScript runtime is keyed by platform and architecture, and both
     macOS architectures live under the ``darwin`` platform.  (The FFmpeg
     key is different: ``static_ffmpeg`` itself uses ``darwin_arm64`` for
     Apple Silicon, but that key has nothing to do with the runtime cache
-    of the JavaScript engine.)
+    of the JavaScript engine.)  The architecture is therefore accepted and
+    ignored — the caller passes it so that the mapping stays symmetrical
+    with :func:`_ffmpeg_platform_key`.
     """
     return "darwin"
 
@@ -1063,7 +1065,7 @@ def _build_dmg(
     # The Applications symlink is what makes the disk image drag-and-drop
     # installable.
     shutil.copytree(app, staging / app.name, symlinks=True)
-    os.symlink("/Applications", staging / "Applications")
+    (staging / "Applications").symlink_to("/Applications")
 
     _run(
         [

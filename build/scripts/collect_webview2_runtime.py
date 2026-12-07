@@ -30,7 +30,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-
 #: The executable that marks a folder as a WebView2 runtime.
 RUNTIME_EXECUTABLE = "msedgewebview2.exe"
 
@@ -111,16 +110,14 @@ def main(bundle_dir: Path, arch: str, source: Path) -> int:
     target = bundle_dir / "webview2" / folder_name
 
     # First try: pre-extracted runtime directory
-    if source.is_dir():
-        if copy_pre_extracted(source, target):
-            size = sum(f.stat().st_size for f in target.rglob("*") if f.is_file())
-            print(
-                f"==> Bundled the WebView2 runtime for {arch} "
-                f"({size / 1024 / 1024:.1f} MB) at {target}",
-                flush=True,
-            )
-            return 0
-        # Fall through to cab extraction if copy failed
+    if source.is_dir() and copy_pre_extracted(source, target):
+        size = sum(f.stat().st_size for f in target.rglob("*") if f.is_file())
+        print(
+            f"==> Bundled the WebView2 runtime for {arch} "
+            f"({size / 1024 / 1024:.1f} MB) at {target}",
+            flush=True,
+        )
+        return 0
 
     # Fallback: source is a .cab file, extract it
     if source.suffix.lower() == ".cab":

@@ -4,13 +4,10 @@
 # Hook for WebKit2 GTK typelibs and shared libraries.
 # Collects WebKit2-4.1 (and 4.0 fallback) typelibs + shared library closure.
 #-----------------------------------------------------------------------------
-import os
-import sys
 from pathlib import Path
 
+from PyInstaller.utils.hooks import collect_dynamic_libs
 from PyInstaller.utils.hooks.gi import GiModuleInfo, collect_gi_typelibs
-from PyInstaller.utils.hooks import collect_system_data_files, collect_dynamic_libs
-from PyInstaller import compat
 
 # Try WebKit2 4.1 first, fallback to 4.0
 webkit_versions = ["4.1", "4.0"]
@@ -51,7 +48,7 @@ for lib_name in ["libwebkit2gtk-4.1.so.0", "libjavascriptcoregtk-4.1.so.0",
         seen_sonames = set()
         filtered = []
         for src, dest in libs:
-            soname = os.path.basename(dest)
+            soname = Path(dest).name
             # Remove version suffix for comparison (libfoo.so.0.1.2 -> libfoo.so.0)
             base_soname = soname.split('.so.')[0] + '.so.' + soname.split('.so.')[-1].split('.')[0]
             if base_soname in CORE_SYSTEM_LIBS or soname in CORE_SYSTEM_LIBS:
@@ -59,7 +56,7 @@ for lib_name in ["libwebkit2gtk-4.1.so.0", "libjavascriptcoregtk-4.1.so.0",
             if soname not in seen_sonames:
                 seen_sonames.add(soname)
                 # Place in _internal/webview-runtime/
-                filtered.append((src, os.path.join("webview-runtime", soname)))
+                filtered.append((src, str(Path("webview-runtime") / soname)))
         binaries.extend(filtered)
     except Exception:
         pass

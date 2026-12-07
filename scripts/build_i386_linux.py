@@ -80,8 +80,12 @@ BUILD_DEPS = [
 #: private directory and added to the interpreter with a ``.pth`` file instead.
 PYGOBJECT_STAGE = REPO_ROOT / "build" / "runtime-cache" / "pygobject-i386"
 
-#: Where the extracted i386 Python lives.
-I386_PYTHON_PREFIX = Path("<python-prefix>")
+#: Where the extracted i386 Python lives.  The prefix is outside the
+#: repository, so it is configurable and defaults to a conventional location
+#: under ``$HOME``.
+I386_PYTHON_PREFIX = Path(
+    os.environ.get("VYDRILL_I386_PYTHON_PREFIX", str(Path.home() / "python312-i386"))
+).expanduser()
 I386_PYTHON = I386_PYTHON_PREFIX / "usr" / "bin" / "python3.12"
 
 

@@ -16,6 +16,7 @@ file publishes the same address on every platform.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -268,12 +269,9 @@ def main() -> int:
         lock_path.unlink()
 
     env = env_for(bundle, args.wine_prefix)
-    if args.wine:
-        # A Windows process must be given a Windows path: the Linux root is
-        # the Z: drive as far as Wine is concerned.
-        data_root_arg = _to_windows_path(data_root)
-    else:
-        data_root_arg = str(data_root)
+    # A Windows process must be given a Windows path: the Linux root is
+    # the Z: drive as far as Wine is concerned.
+    data_root_arg = _to_windows_path(data_root) if args.wine else str(data_root)
     command = (["wine", str(exe)] if args.wine else [str(exe)]) + [
         # The window is not needed for a health check, and under Wine the
         # WebView2 runtime cannot start anyway.
@@ -377,10 +375,8 @@ def main() -> int:
     finally:
         _terminate(process)
         if process.stdout is not None:
-            try:
+            with contextlib.suppress(OSError):
                 process.stdout.close()
-            except OSError:
-                pass
         pump.join(timeout=5)
         log_file.close()
 

@@ -32,8 +32,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import bundle_audit  # noqa: E402
-import js_runtime_bundle  # noqa: E402
+import bundle_audit
+import js_runtime_bundle
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DIST_DIR = REPO_ROOT / "dist"
@@ -42,16 +42,18 @@ BUILD_DIR = REPO_ROOT / "build" / "installers"
 #: Where the downloaded runtimes are kept between builds.
 RUNTIME_CACHE_DIR = REPO_ROOT / "build" / "runtime-cache"
 
-# Wine prefix paths
-WINE64 = Path("<wine-prefix>")
-WINE32 = Path("<wine-prefix>")
+# Wine prefix paths.  They live outside the repository, so they are named by
+# environment variables and default to conventional locations under $HOME.
+WINE64 = Path(
+    os.environ.get("VYDRILL_WINE64_PREFIX", str(Path.home() / ".wine-py312"))
+).expanduser()
+WINE32 = Path(
+    os.environ.get("VYDRILL_WINE32_PREFIX", str(Path.home() / ".wine-py312-i386"))
+).expanduser()
 
 # Windows Python paths inside the prefixes
 PY64 = WINE64 / "drive_c" / "Python312" / "python.exe"
 PY32 = WINE32 / "drive_c" / "Python312" / "python.exe"
-
-# Build script path inside the repo (accessible via Z: drive)
-BUILD_SCRIPT = "<repository-root>/build/scripts/build_installers.py"
 
 
 def _run(
@@ -171,7 +173,7 @@ def _ensure_challenge_solver(python: Path, prefix: Path) -> None:
         )
 
 
-def _build_arch(prefix: Path, python: Path, arch: str, version: str) -> Path:
+def _build_arch(prefix: Path, python: Path, arch: str) -> Path:
     """Run the Windows PyInstaller build for one architecture."""
     print(f"\n{'=' * 60}")
     print(f"Building Windows {arch} under Wine")
@@ -368,10 +370,7 @@ def _verify_exe(exe: Path, arch: str) -> None:
     """Quick sanity check: the .exe must be the right architecture."""
     result = _run(["file", "-b", str(exe)], check=False, capture=True)
     out = result.stdout.strip()
-    if arch == "amd64":
-        want = "PE32+ executable"
-    else:
-        want = "PE32 executable"
+    want = "PE32+ executable" if arch == "amd64" else "PE32 executable"
     if want not in out:
         raise SystemExit(
             f"error: {exe} architecture mismatch\n"
@@ -460,9 +459,9 @@ def _build_tar_xz(version: str, arch: str) -> Path:
     tar_name = f"vydrill-{version}-windows-{arch}"
     shutil.copytree(exe.parent, staging / tar_name, dirs_exist_ok=True)
 
-    INSTALLERS_DIR = REPO_ROOT / "apps" / "installers"
-    INSTALLERS_DIR.mkdir(parents=True, exist_ok=True)
-    tar_path = INSTALLERS_DIR / f"{tar_name}.tar.xz"
+    installers_dir = REPO_ROOT / "apps" / "installers"
+    installers_dir.mkdir(parents=True, exist_ok=True)
+    tar_path = installers_dir / f"{tar_name}.tar.xz"
     if tar_path.exists():
         tar_path.unlink()
 
@@ -528,7 +527,7 @@ def main(argv: list[str] | None = None) -> int:
         for arch in arches:
             prefix = WINE64 if arch == "amd64" else WINE32
             python = PY64 if arch == "amd64" else PY32
-            exe = _build_arch(prefix, python, arch, version)
+            exe = _build_arch(prefix, python, arch)
             _verify_exe(exe, arch)
     else:
         print("==> --package-only: reusing the bundles already in dist/")

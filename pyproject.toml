@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,14 +8,17 @@ version = "1.0.0"
 description = "VyDrill — From Stream to Storage. A cross-platform desktop media acquisition and processing app."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "Proprietary — VyDrill Educational Use Licence" }
+# PEP 639: an SPDX expression. `LicenseRef-Proprietary` is the custom
+# reference for the VyDrill Educational Use Licence in LICENSE.
+license = "LicenseRef-Proprietary"
+license-files = ["LICENSE"]
 authors = [{ name = "Sandeep Lohani" }]
 keywords = ["media", "downloader", "ffmpeg", "desktop", "yt-dlp"]
 classifiers = [
     "Development Status :: 4 - Beta",
-    "Environment :: X11 Applications :: Qt",
     "Environment :: MacOS X",
     "Environment :: Win32 (MS Windows)",
+    "Environment :: X11 Applications :: GTK",
     "Intended Audience :: End Users/Desktop",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
@@ -25,7 +28,10 @@ classifiers = [
 ]
 
 # Every dependency is a pure-Python wheel that ships for Windows, macOS and
-# Linux. There is no per-operating-system build and no native compiler step.
+# Linux, so the engine installs identically on all three. The *installers* are
+# still built per operating system and architecture — see BUILD_INSTALLERS.md
+# — because each one bundles a platform-native FFmpeg, a JavaScript runtime
+# and the matching web view.
 dependencies = [
     "yt-dlp>=2025.1.15",
     # The JavaScript challenge solver that yt-dlp needs to unlock the formats
@@ -49,8 +55,11 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/vydrill/vydrill"
-Documentation = "https://github.com/vydrill/vydrill/tree/main/docs"
+Homepage = "https://github.com/open-source-development/VyDrill"
+Repository = "https://github.com/open-source-development/VyDrill"
+Documentation = "https://github.com/open-source-development/VyDrill/tree/main/docs"
+Issues = "https://github.com/open-source-development/VyDrill/issues"
+Changelog = "https://github.com/open-source-development/VyDrill/blob/main/CHANGELOG.md"
 
 [project.scripts]
 vydrill = "vydrill_desktop.app:run"
@@ -95,7 +104,12 @@ src = ["backend", "apps/desktop/shell"]
 # The Android recipes are patched copies of upstream python-for-android
 # sources.  Their upstream naming and platform idioms are intentionally
 # preserved, so the application's lint rules do not apply to that directory.
-extend-exclude = ["apps/Mobile_apk/p4a-recipes"]
+# The setuptools staging directories are generated copies of the sources.
+extend-exclude = [
+    "apps/Mobile_apk/p4a-recipes",
+    "build/lib",
+    "build/bdist.*",
+]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "UP", "B", "C4", "SIM", "RUF", "BLE", "ARG", "PTH"]

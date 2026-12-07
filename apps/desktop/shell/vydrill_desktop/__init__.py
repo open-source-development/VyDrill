@@ -1,16 +1,17 @@
 """VyDrill desktop shell — one application for every operating system.
 
 This package is the desktop host. It replaces the former Tauri/Rust host with
-a pure-Python shell so the application can be installed and run on Windows,
-macOS and Linux from a single, OS-neutral distribution:
+a pure-Python shell, so the same application runs on Windows, macOS and
+Linux:
 
 * the engine (:mod:`vydrill_engine`) runs in-process — no sidecar binary,
 * the React user interface is served over a loopback-only HTTP bridge,
 * the bridge is wrapped in a native desktop window by the operating system's
   own web view (WebView2 on Windows, WKWebView on macOS, WebKitGTK on Linux).
 
-No ``.exe``, ``.deb``, ``.pkg`` or ``.apk`` is produced, and no per-OS build
-step exists. See ``docs/ARCHITECTURE.md`` §10 for the controlling design.
+The desktop installers are built per operating system and architecture from
+this package; see ``BUILD_INSTALLERS.md`` at the repository root for the build
+and the verification steps.
 """
 
 from __future__ import annotations

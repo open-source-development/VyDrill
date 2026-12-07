@@ -10,7 +10,7 @@ prefix's ``site-packages``.  The wheels are already compiled, so this
 takes seconds instead of hours.
 
 Usage:
-    scripts/install_wine_deps.py --prefix <wine-prefix> --arch amd64
+    scripts/install_wine_deps.py --prefix ~/.wine-py312 --arch amd64
 """
 
 from __future__ import annotations

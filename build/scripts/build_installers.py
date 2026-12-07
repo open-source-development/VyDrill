@@ -27,13 +27,12 @@ import platform
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import bundle_audit  # noqa: E402
-import js_runtime_bundle  # noqa: E402
+import bundle_audit
+import js_runtime_bundle
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 INSTALLERS_DIR = REPO_ROOT / "apps" / "installers"
@@ -364,14 +363,13 @@ def _assert_binary_arch(binary_path: Path, target_arch: str, platform_key: str =
                     f"  actual:   {out.strip()}\n"
                     f"  fix: place a 32-bit build in build/runtime-cache/win32-i386/"
                 )
-        elif target_arch == "amd64":
-            if "PE32+ executable" not in out:
-                raise SystemExit(
-                    f"error: ffmpeg binary architecture mismatch for amd64 target\n"
-                    f"  expected: PE32+ (64-bit)\n"
-                    f"  actual:   {out.strip()}\n"
-                    f"  fix: place a 64-bit build in build/runtime-cache/win32/"
-                )
+        elif target_arch == "amd64" and "PE32+ executable" not in out:
+            raise SystemExit(
+                f"error: ffmpeg binary architecture mismatch for amd64 target\n"
+                f"  expected: PE32+ (64-bit)\n"
+                f"  actual:   {out.strip()}\n"
+                f"  fix: place a 64-bit build in build/runtime-cache/win32/"
+            )
     elif platform_key in ("linux", "linux-i386", "darwin", "darwin_arm64"):
         # Linux: ELF format; macOS: Mach-O format
         if target_arch == "i386":
@@ -381,13 +379,14 @@ def _assert_binary_arch(binary_path: Path, target_arch: str, platform_key: str =
                     f"  expected: ELF 32-bit (i386) or Mach-O i386\n"
                     f"  actual:   {out.strip()}\n"
                 )
-        elif target_arch == "amd64":
-            if "ELF 64-bit" not in out and " x86_64 " not in out:
-                raise SystemExit(
-                    f"error: ffmpeg binary architecture mismatch for amd64 target\n"
-                    f"  expected: ELF 64-bit or Mach-O x86_64\n"
-                    f"  actual:   {out.strip()}\n"
-                )
+        elif target_arch == "amd64" and (
+            "ELF 64-bit" not in out and " x86_64 " not in out
+        ):
+            raise SystemExit(
+                f"error: ffmpeg binary architecture mismatch for amd64 target\n"
+                f"  expected: ELF 64-bit or Mach-O x86_64\n"
+                f"  actual:   {out.strip()}\n"
+            )
     # Unknown platform — skip check
 
 
@@ -821,12 +820,10 @@ def _collect_excludes() -> list[str]:
     return excludes
 
 
-def _build_pyinstaller(version: str, target_arch: str, onefile: bool = False) -> Path:
+def _build_pyinstaller(target_arch: str) -> Path:
     """Build the PyInstaller executable."""
-    machine = platform.machine()
     is_linux = sys.platform.startswith("linux")
     is_windows = sys.platform == "win32"
-    is_darwin = sys.platform == "darwin"
 
     app_name = "vydrill"
     entry_point = REPO_ROOT / "build" / "scripts" / "entry_point.py"
@@ -920,10 +917,8 @@ def _build_pyinstaller(version: str, target_arch: str, onefile: bool = False) ->
     _run(cmd, env=env)
 
     # Find the built executable
-    if is_windows:
-        exe = dist_dir / app_name / f"{app_name}.exe"
-    else:
-        exe = dist_dir / app_name / app_name
+    exe_name = f"{app_name}.exe" if is_windows else app_name
+    exe = dist_dir / app_name / exe_name
 
     if not exe.exists():
         raise SystemExit(f"PyInstaller did not produce expected executable: {exe}")
@@ -992,7 +987,7 @@ def _build_pyinstaller(version: str, target_arch: str, onefile: bool = False) ->
     # We derive the path from sys.executable since we run with the target
     # architecture's Python interpreter.
     if is_linux and target_arch == "i386":
-        # sys.executable is the i386 Python (e.g. <python-prefix>/usr/bin/python3.12)
+        # sys.executable is the i386 Python (e.g. <prefix>/usr/bin/python3.12)
         # libpython is at <prefix>/lib/i386-linux-gnu/libpython3.12.so.1.0
         exe_path = Path(sys.executable)
         libpython_src = exe_path.parent.parent / "lib" / "i386-linux-gnu" / "libpython3.12.so.1.0"
@@ -1279,10 +1274,7 @@ def _build_msi(version: str, arch: str, exe_path: Path) -> Path:
             continue
         rel_path = file_path.relative_to(app_staging)
         rel_dir = rel_path.parent.as_posix()
-        if rel_dir == ".":
-            dir_id = "INSTALLFOLDER"
-        else:
-            dir_id = directories[rel_dir]
+        dir_id = "INSTALLFOLDER" if rel_dir == "." else directories[rel_dir]
         comp_id = "File_" + rel_path.as_posix().replace("/", "_").replace(".", "_").replace("-", "_")
         components.append(f'''      <Component Id="{comp_id}" Directory="{dir_id}" Guid="{uuid.uuid4()}">
         <File Id="F_{comp_id}" Source="{file_path.as_posix()}" Name="{file_path.name}" KeyPath="yes" />
@@ -1394,7 +1386,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--skip-tar", action="store_true", help="Skip .tar.xz build")
     parser.add_argument("--arch", choices=["amd64", "i386", "both"], default="both", help="Target architecture")
     parser.add_argument("--platform", choices=["linux", "windows", "both"], default="both", help="Target platform")
-    parser.add_argument("--onefile", action="store_true", help="Build as single executable (PyInstaller --onefile)")
     args = parser.parse_args(argv)
 
     version = _read_version()
@@ -1418,7 +1409,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{'='*60}")
 
         if not args.skip_pyinstaller:
-            exe = _build_pyinstaller(version, arch, onefile=args.onefile)
+            exe = _build_pyinstaller(arch)
         else:
             # Find the existing output.  The directory is scoped by platform
             # so the Linux and Windows bundles never overwrite each other.

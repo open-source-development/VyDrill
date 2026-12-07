@@ -3,9 +3,9 @@
  *
  * The music engine follows the pulse of a recording so it can show a beat
  * grid, keep a loop on the beat and change the tempo without losing the
- * groove.  The plan in ``docs/MUSIC_STUDIO.md`` describes the method: the energy of
- * the sound is measured over short windows, sudden changes are picked out
- * as onsets, and the repeating pattern of those onsets gives the tempo.
+ * groove.  The method: the energy of the sound is measured over short
+ * windows, sudden changes are picked out as onsets, and the repeating
+ * pattern of those onsets gives the tempo.
  */
 
 import { computeSpectrogram } from "./fft";

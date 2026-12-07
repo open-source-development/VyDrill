@@ -27,15 +27,15 @@ import sys
 from pathlib import Path
 
 __all__ = [
+    "assert_platform_purity",
     "describe",
-    "is_pe_binary",
+    "find_foreign_architecture_binaries",
+    "find_foreign_platform_binaries",
+    "is_64bit_binary",
     "is_elf_binary",
     "is_macho_binary",
-    "is_64bit_binary",
+    "is_pe_binary",
     "macho_architectures",
-    "find_foreign_platform_binaries",
-    "find_foreign_architecture_binaries",
-    "assert_platform_purity",
 ]
 
 

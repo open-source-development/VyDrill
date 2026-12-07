@@ -7,6 +7,7 @@
 
 import os
 import sys
+from pathlib import Path
 
 
 def _pyi_rthook():
@@ -18,8 +19,8 @@ def _pyi_rthook():
     # Ensure GI_TYPELIB_PATH includes our bundled typelibs
     # pyi_rth_gi sets it to <internal>/gi_typelibs but OVERWRITES any existing.
     # We need to preserve any existing paths and add ours.
-    gi_typelibs = os.path.join(internal, 'gi_typelibs')
-    if os.path.isdir(gi_typelibs):
+    gi_typelibs = str(Path(internal) / 'gi_typelibs')
+    if Path(gi_typelibs).is_dir():
         existing = os.environ.get('GI_TYPELIB_PATH', '')
         if existing:
             os.environ['GI_TYPELIB_PATH'] = os.pathsep.join([gi_typelibs, existing])

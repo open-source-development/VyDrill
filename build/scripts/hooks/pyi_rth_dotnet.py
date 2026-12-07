@@ -13,22 +13,23 @@
 
 import os
 import sys
+from pathlib import Path
 
 
 def _pyi_rthook():
     # In PyInstaller 6.x onedir builds, sys._MEIPASS points to the _internal
     # folder.  The dotnet/ and webview2/ folders are placed at the bundle root
     # (next to the .exe), so we use the executable's directory.
-    exe_dir = os.path.dirname(sys.executable)
-    dotnet_root = os.path.join(exe_dir, "dotnet")
-    if not os.path.isdir(dotnet_root):
+    exe_dir = Path(sys.executable).parent
+    dotnet_root = exe_dir / "dotnet"
+    if not dotnet_root.is_dir():
         return
 
-    os.environ["DOTNET_ROOT"] = dotnet_root
+    os.environ["DOTNET_ROOT"] = str(dotnet_root)
 
     # Also ensure the dotnet host is on PATH for clr_loader
-    if dotnet_root not in os.environ.get("PATH", ""):
-        os.environ["PATH"] = dotnet_root + os.pathsep + os.environ.get("PATH", "")
+    if str(dotnet_root) not in os.environ.get("PATH", ""):
+        os.environ["PATH"] = str(dotnet_root) + os.pathsep + os.environ.get("PATH", "")
 
     # pythonnet defaults to the .NET Framework ("netfx") on Windows, which
     # requires a system-wide .NET Framework install and loads mscoree.dll.
@@ -38,9 +39,9 @@ def _pyi_rthook():
 
     # Point pythonnet to our custom runtimeconfig.json that uses
     # Microsoft.WindowsDesktop.App so System.Windows.Forms/WPF are available.
-    runtime_config = os.path.join(dotnet_root, "vydrill.runtimeconfig.json")
-    if os.path.isfile(runtime_config):
-        os.environ["PYTHONNET_CORECLR_RUNTIME_CONFIG"] = runtime_config
+    runtime_config = dotnet_root / "vydrill.runtimeconfig.json"
+    if runtime_config.is_file():
+        os.environ["PYTHONNET_CORECLR_RUNTIME_CONFIG"] = str(runtime_config)
 
     # Pre-load pythonnet and add reference to Microsoft.Win32.SystemEvents
     # so pywebview's winforms platform can import SystemEvents.

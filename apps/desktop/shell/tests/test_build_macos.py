@@ -122,7 +122,6 @@ def test_both_macos_architectures_use_the_darwin_platform_key(macos: ModuleType)
 def test_the_macos_runtime_cache_keys_match_the_cached_folders(
     macos: ModuleType, js_runtime: ModuleType
 ):
-    cache = REPO_ROOT / "build" / "runtime-cache" / "js"
     expected = {"amd64": "darwin-amd64", "arm64": "darwin-arm64"}
     for arch, folder in expected.items():
         key = js_runtime.cache_key(macos._js_platform_key(arch), arch)
@@ -154,23 +153,23 @@ def test_the_ffmpeg_key_is_not_used_for_the_javascript_runtime(macos: ModuleType
 
 
 def _render_spec(macos: ModuleType, **overrides) -> str:
-    kwargs = dict(
-        entry_point="entry.py",
-        pathex=["/repo"],
-        binaries=[],
-        datas=[],
-        hiddenimports=[],
-        excludes=[],
-        app_name="vydrill",
-        bundle_name=macos.APP_NAME,
-        bundle_identifier=macos.BUNDLE_IDENTIFIER,
-        version="1.0.0",
-        target_arch="'arm64'",
-        codesign_identity="None",
-        entitlements_file="None",
-        icon="'icon.icns'",
-        runtime_hooks=[],
-    )
+    kwargs = {
+        "entry_point": "entry.py",
+        "pathex": ["/repo"],
+        "binaries": [],
+        "datas": [],
+        "hiddenimports": [],
+        "excludes": [],
+        "app_name": "vydrill",
+        "bundle_name": macos.APP_NAME,
+        "bundle_identifier": macos.BUNDLE_IDENTIFIER,
+        "version": "1.0.0",
+        "target_arch": "'arm64'",
+        "codesign_identity": "None",
+        "entitlements_file": "None",
+        "icon": "'icon.icns'",
+        "runtime_hooks": [],
+    }
     kwargs.update(overrides)
     return macos.MACOS_SPEC.format(**kwargs)
 
@@ -409,7 +408,7 @@ def test_a_matching_host_is_accepted(macos: ModuleType, monkeypatch):
     """The guard must not block the normal case."""
     monkeypatch.setattr(macos, "_host_python_arch", lambda: "arm64")
     monkeypatch.setattr(macos, "_prepare_icon", lambda: None)
-    monkeypatch.setattr(macos, "_collect_datas_and_binaries", lambda arch: ([], []))
+    monkeypatch.setattr(macos, "_collect_datas_and_binaries", lambda _arch: ([], []))
     monkeypatch.setattr(macos.js_runtime_bundle, "assert_challenge_solver", lambda: None)
 
     calls: list[list[str]] = []
@@ -839,9 +838,9 @@ def test_the_disk_image_is_notarized_by_the_build(
 
     monkeypatch.setattr(macos, "_require_macos", lambda: None)
     monkeypatch.setattr(macos, "_read_version", lambda: "1.0.0")
-    monkeypatch.setattr(macos, "_build_bundle", lambda *a: tmp_path / "VyDrill.app")
-    monkeypatch.setattr(macos, "_sign_app", lambda *a: None)
-    monkeypatch.setattr(macos, "_build_tar_xz", lambda *a: tmp_path / "a.tar.xz")
+    monkeypatch.setattr(macos, "_build_bundle", lambda *_a: tmp_path / "VyDrill.app")
+    monkeypatch.setattr(macos, "_sign_app", lambda *_a: None)
+    monkeypatch.setattr(macos, "_build_tar_xz", lambda *_a: tmp_path / "a.tar.xz")
 
     dmg = tmp_path / "thing.dmg"
     dmg.write_bytes(b"koly")
