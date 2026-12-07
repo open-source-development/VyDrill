@@ -7,19 +7,169 @@
  * in the shipped application, so the test proves the screen's own code path —
  * paste, inspect, choose, enqueue — works against the engine the desktop app
  * ships, not against a mock.
+ *
+ * The live source is the one part of this test that cannot be controlled from
+ * here. A shared CI runner has no residential IP address, and YouTube answers
+ * such an address with a bot-confirmation challenge instead of the video's
+ * metadata. That is a property of the machine the test runs on, not of the
+ * screen under test, so the test reports it as *skipped* — carrying the
+ * engine's own words as the reason — and keeps every real assertion for the
+ * machines where the source does answer.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, type TestContext } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { mkdirSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-import { EngineClient, mountBridge, type BridgeHarness } from "@/test/engine";
+import {
+  EngineClient,
+  isEnvironmentFailure,
+  mountBridge,
+  type BridgeHarness,
+  type EngineError,
+} from "@/test/engine";
 import { Downloader } from "@/features/downloader/Downloader";
 
 /** The URL used for the live test — YouTube's first video. */
 const VIDEO_URL = "https://www.youtube.com/watch?v=jNQXAC9IVRw";
 const VIDEO_TITLE = "Me at the zoo";
+
+/** A job as the engine reports it. */
+interface JobEntry {
+  id: string;
+  state: string;
+  percent: number;
+  error_code?: string | null;
+  error_message?: string | null;
+}
+
+/**
+ * The message the screen shows when it refuses to go on.
+ *
+ * The screen marks its error text with the `text-error` class, so the message
+ * can be read wherever the screen puts it — beside the URL field after a
+ * failed inspection, or in the alert after a failed enqueue.
+ */
+function screenError(): string | null {
+  const text = Array.from(document.querySelectorAll(".text-error"))
+    .map((node) => (node.textContent ?? "").trim())
+    .filter(Boolean)
+    .join(" | ");
+  return text || null;
+}
+
+/** The error the bridge forwarded most recently. */
+function lastBridgeError(bridge: BridgeHarness): EngineError | undefined {
+  return bridge.errors[bridge.errors.length - 1];
+}
+
+/**
+ * Inspect the live video and wait for the screen to reach a verdict.
+ *
+ * The screen either shows the real metadata or the engine's own rejection.
+ * Waiting for whichever comes first means a rejected inspection reports what
+ * the engine actually said instead of a bare timeout, and a rejection that
+ * belongs to the machine is reported as skipped rather than as a failure.
+ */
+async function inspectTheVideo(
+  ctx: TestContext,
+  engine: EngineClient,
+  bridge: BridgeHarness,
+): Promise<void> {
+  render(<Downloader />);
+
+  const urlInput = await screen.findByLabelText("Source URL", undefined, { timeout: 30_000 });
+  fireEvent.change(urlInput, { target: { value: VIDEO_URL } });
+  fireEvent.click(screen.getByRole("button", { name: /inspect/i }));
+
+  const deadline = Date.now() + 120_000;
+  while (Date.now() < deadline) {
+    const rejection = screenError();
+    if (rejection) {
+      const failure = lastBridgeError(bridge);
+      const code = failure?.code ?? "UNKNOWN";
+      if (isEnvironmentFailure(code)) {
+        ctx.skip(
+          `the live source refused this runner: ${code} — ${failure?.message ?? rejection}`,
+        );
+      }
+      throw new Error(`the engine rejected the inspection: ${rejection}\n${engine.logs()}`);
+    }
+    if (screen.queryAllByText(VIDEO_TITLE).length > 0) return;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  throw new Error(`the inspection did not finish within 120s\n${engine.logs()}`);
+}
+
+/**
+ * Wait for the screen to say that the download was queued.
+ *
+ * A refused enqueue is reported with the engine's own words, and a refusal
+ * that belongs to the machine skips the test instead of failing it.
+ */
+async function waitForQueued(
+  ctx: TestContext,
+  engine: EngineClient,
+  bridge: BridgeHarness,
+): Promise<void> {
+  const deadline = Date.now() + 60_000;
+  while (Date.now() < deadline) {
+    if (screen.queryAllByText(/added to the queue/i).length > 0) return;
+    const rejection = screenError();
+    if (rejection) {
+      const failure = lastBridgeError(bridge);
+      const code = failure?.code ?? "UNKNOWN";
+      if (isEnvironmentFailure(code)) {
+        ctx.skip(
+          `the live source refused this runner: ${code} — ${failure?.message ?? rejection}`,
+        );
+      }
+      throw new Error(`the engine rejected the enqueue: ${rejection}\n${engine.logs()}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  throw new Error(`the download was not queued within 60s\n${engine.logs()}`);
+}
+
+/**
+ * Wait for the engine to finish a job.
+ *
+ * `minimumCompleted` tells the two tests apart: the second one runs after the
+ * first one's job has already finished, so it waits for a *second* completed
+ * job rather than for the first.
+ */
+async function waitForCompletedJob(
+  ctx: TestContext,
+  engine: EngineClient,
+  minimumCompleted: number,
+): Promise<JobEntry> {
+  const deadline = Date.now() + 240_000;
+  while (Date.now() < deadline) {
+    const listed = await engine.send<{ jobs: JobEntry[] }>("job.list", {});
+
+    const broken = listed.jobs.find(
+      (entry) => entry.state === "FAILED" || entry.state === "CANCELLED",
+    );
+    if (broken) {
+      if (isEnvironmentFailure(broken.error_code)) {
+        ctx.skip(
+          `the live source refused this runner: ${broken.error_code} — ${broken.error_message ?? ""}`,
+        );
+      }
+      throw new Error(
+        `the job ended as ${broken.state}: ${broken.error_code ?? ""} ${broken.error_message ?? ""}\n${engine.logs()}`,
+      );
+    }
+
+    const completed = listed.jobs.filter((entry) => entry.state === "COMPLETED");
+    if (completed.length >= minimumCompleted) {
+      return completed[completed.length - 1];
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+  }
+  throw new Error(`the job did not finish within 240s\n${engine.logs()}`);
+}
 
 describe("Downloader screen against the real engine", () => {
   let engine: EngineClient;
@@ -37,18 +187,9 @@ describe("Downloader screen against the real engine", () => {
     await engine?.stop();
   });
 
-  it("inspects a YouTube URL, offers the real formats and downloads the result", async () => {
-    render(<Downloader />);
-
+  it("inspects a YouTube URL, offers the real formats and downloads the result", async (ctx) => {
     // -- 1. Paste a URL and inspect it ------------------------------------
-    const urlInput = await screen.findByLabelText("Source URL", undefined, { timeout: 30_000 });
-    fireEvent.change(urlInput, { target: { value: VIDEO_URL } });
-
-    const inspectButton = screen.getByRole("button", { name: /inspect/i });
-    fireEvent.click(inspectButton);
-
-    // The real metadata arrives from YouTube through the engine.
-    await screen.findByText(VIDEO_TITLE, undefined, { timeout: 120_000 });
+    await inspectTheVideo(ctx, engine, bridge);
 
     expect(screen.getByText("Quality and format")).toBeInTheDocument();
     // The screen reports how many streams the source really offered.
@@ -83,54 +224,10 @@ describe("Downloader screen against the real engine", () => {
     await waitFor(() => expect(enqueueButton).not.toBeDisabled());
     fireEvent.click(enqueueButton);
 
-    await waitFor(
-      () => {
-        // Surface the engine's own rejection rather than a generic timeout.
-        const failures = Array.from(document.querySelectorAll(".text-error"))
-          .map((node) => node.textContent ?? "")
-          .filter(Boolean);
-        if (failures.length > 0) {
-          throw new Error(
-            `the engine rejected the job: ${failures.join(" | ")}\n${engine.logs()}`,
-          );
-        }
-        expect(screen.getByText(/added to the queue/i)).toBeInTheDocument();
-      },
-      { timeout: 60_000 },
-    );
+    await waitForQueued(ctx, engine, bridge);
 
     // -- 5. The job runs to completion in the engine -----------------------
-    const job = await waitFor(
-      async () => {
-        const listed = await engine.send<{
-          jobs: Array<{
-            id: string;
-            state: string;
-            percent: number;
-            error_code?: string | null;
-            error_message?: string | null;
-          }>;
-        }>("job.list", {});
-
-        const created = listed.jobs.find((entry) => entry.state === "COMPLETED");
-        if (!created) {
-          const summary = listed.jobs
-            .map((entry) => `${entry.state} ${entry.percent}% ${entry.error_code ?? ""} ${entry.error_message ?? ""}`)
-            .join(" | ");
-          const broken = listed.jobs.find(
-            (entry) => entry.state === "FAILED" || entry.state === "CANCELLED",
-          );
-          if (broken) {
-            throw new Error(
-              `the job ended as ${broken.state}: ${broken.error_code ?? ""} ${broken.error_message ?? ""}\n${engine.logs()}`,
-            );
-          }
-          throw new Error(`the job has not completed yet — ${summary || "no jobs"}\n${engine.logs()}`);
-        }
-        return created;
-      },
-      { timeout: 240_000, interval: 1_000 },
-    );
+    const job = await waitForCompletedJob(ctx, engine, 1);
     expect(job.state).toBe("COMPLETED");
 
     // -- 6. A real media file was produced ---------------------------------
@@ -159,14 +256,9 @@ describe("Downloader screen against the real engine", () => {
     expect(probed.probe.audio_streams.length).toBeGreaterThan(0);
   }, 420_000);
 
-  it("gives a downloaded video the same enhanced audio as the stream", async () => {
-    render(<Downloader />);
-
+  it("gives a downloaded video the same enhanced audio as the stream", async (ctx) => {
     // -- 1. Paste a URL and inspect it ------------------------------------
-    const urlInput = await screen.findByLabelText("Source URL", undefined, { timeout: 30_000 });
-    fireEvent.change(urlInput, { target: { value: VIDEO_URL } });
-    fireEvent.click(screen.getByRole("button", { name: /inspect/i }));
-    await screen.findByText(VIDEO_TITLE, undefined, { timeout: 120_000 });
+    await inspectTheVideo(ctx, engine, bridge);
 
     // -- 2. Point the output at a scratch folder ---------------------------
     const outputInput = screen.getByPlaceholderText("/path/to/downloads");
@@ -195,40 +287,10 @@ describe("Downloader screen against the real engine", () => {
     await waitFor(() => expect(enqueueButton).not.toBeDisabled());
     fireEvent.click(enqueueButton);
 
-    await waitFor(
-      () => expect(screen.getByText(/added to the queue/i)).toBeInTheDocument(),
-      { timeout: 60_000 },
-    );
+    await waitForQueued(ctx, engine, bridge);
 
     // -- 5. The job runs to completion in the engine -----------------------
-    const job = await waitFor(
-      async () => {
-        const listed = await engine.send<{
-          jobs: Array<{
-            id: string;
-            state: string;
-            error_code?: string | null;
-            error_message?: string | null;
-          }>;
-        }>("job.list", {});
-
-        const completed = listed.jobs.filter((entry) => entry.state === "COMPLETED");
-        const broken = listed.jobs.find(
-          (entry) => entry.state === "FAILED" || entry.state === "CANCELLED",
-        );
-        if (broken) {
-          throw new Error(
-            `the job ended as ${broken.state}: ${broken.error_code ?? ""} ${broken.error_message ?? ""}\n${engine.logs()}`,
-          );
-        }
-        // The first test's job is also in the list; wait for a second one.
-        if (completed.length < 2) {
-          throw new Error("the enhanced job has not completed yet");
-        }
-        return completed[completed.length - 1];
-      },
-      { timeout: 240_000, interval: 1_000 },
-    );
+    const job = await waitForCompletedJob(ctx, engine, 2);
     expect(job.state).toBe("COMPLETED");
 
     // -- 6. The file kept the name it was given ---------------------------

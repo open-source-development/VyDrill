@@ -45,6 +45,28 @@ export interface EngineEvent {
   payload: Record<string, unknown>;
 }
 
+/**
+ * The failure codes that belong to the machine rather than to the product.
+ *
+ * A bot challenge, a rate limit or a dead network says nothing about the
+ * code under test — a shared CI runner has no residential IP address, and
+ * YouTube answers such an address with a bot-confirmation challenge instead
+ * of the media's metadata. Every other code is a genuine fault.
+ */
+export const ENVIRONMENT_FAILURE_CODES: ReadonlySet<string> = new Set([
+  "SOURCE_CHALLENGE_FAILED",
+  "SOURCE_RATE_LIMITED",
+  "SOURCE_UNAVAILABLE",
+  "NETWORK_ERROR",
+  "NETWORK_TIMEOUT",
+  "NETWORK_CONNECTION_FAILED",
+]);
+
+/** Whether a failure code belongs to the machine rather than to the product. */
+export function isEnvironmentFailure(code: string | null | undefined): boolean {
+  return typeof code === "string" && ENVIRONMENT_FAILURE_CODES.has(code);
+}
+
 interface Pending {
   resolve: (response: EngineResponse) => void;
   reject: (error: Error) => void;
@@ -305,6 +327,14 @@ export class EngineClient {
 export interface BridgeHarness {
   /** The engine the bridge forwards commands to. */
   readonly engine: EngineClient;
+  /**
+   * The error envelopes the bridge has forwarded, oldest first.
+   *
+   * The interface shows only the human-readable part of an error, so a test
+   * that needs the machine-readable code — to tell a bot challenge apart
+   * from a product fault — reads it from here.
+   */
+  readonly errors: EngineError[];
   /** Restore the environment (fetch, EventSource). */
   restore(): void;
 }
@@ -357,6 +387,7 @@ export function mountBridge(engine: EngineClient): BridgeHarness {
   const previousEventSource = scope.EventSource;
 
   const streams = new Set<BridgeEventSource>();
+  const errors: EngineError[] = [];
 
   const bridgeFetch = async (
     input: RequestInfo | URL,
@@ -413,18 +444,18 @@ export function mountBridge(engine: EngineClient): BridgeHarness {
       const response = await engine.request(command, payload);
       if (!response.ok) {
         // The real bridge answers HTTP 200 with an error envelope.
+        if (response.error) errors.push(response.error);
         return jsonResponse({ ok: false, error: response.error });
       }
       return jsonResponse({ ok: true, payload: response.payload ?? {} });
     } catch (error) {
-      return jsonResponse({
-        ok: false,
-        error: {
-          code: "BRIDGE_UNREACHABLE",
-          message: error instanceof Error ? error.message : String(error),
-          retryable: false,
-        },
-      });
+      const envelope: EngineError = {
+        code: "BRIDGE_UNREACHABLE",
+        message: error instanceof Error ? error.message : String(error),
+        retryable: false,
+      };
+      errors.push(envelope);
+      return jsonResponse({ ok: false, error: envelope });
     }
   };
 
@@ -486,6 +517,7 @@ export function mountBridge(engine: EngineClient): BridgeHarness {
 
   return {
     engine,
+    errors,
     restore() {
       unsubscribe();
       streams.clear();

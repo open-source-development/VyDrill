@@ -194,7 +194,49 @@ def test_the_encoding_helper_is_utf8() -> None:
     assert TOOL_OUTPUT_ERRORS == "replace"
 
 
-def test_subprocess_really_does_use_the_locale_codec(monkeypatch: pytest.MonkeyPatch) -> None:
+#: The probe that asks a fresh interpreter how it decodes a captured pipe.
+#:
+#: The byte ``0x9d`` is the one cp1252 does not define, so a pipe that is
+#: decoded with cp1252 fails outright while the very same pipe decoded with
+#: UTF-8 succeeds.  That difference is the whole probe.
+#:
+#: The probe prints one word and nothing else:
+#:
+#: ``RAISED``
+#:     The decode error surfaced (the POSIX shape).
+#: ``EMPTY``
+#:     The reader thread died and the captured output came back empty (the
+#:     Windows shape).
+#: ``DECODED``
+#:     The pipe was decoded with something other than cp1252 — the premise
+#:     of this module no longer holds.
+LOCALE_CODEC_PROBE = r"""
+import locale
+import subprocess
+import sys
+
+locale.getencoding = lambda: "cp1252"
+locale.getpreferredencoding = lambda do_setlocale=True: "cp1252"
+
+try:
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; sys.stdout.buffer.write(bytes([0xC3, 0x9D]))",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+except UnicodeDecodeError:
+    print("RAISED")
+else:
+    print("EMPTY" if result.stdout == "" else "DECODED")
+"""
+
+
+def test_subprocess_really_does_use_the_locale_codec() -> None:
     """Guard the premise of this module.
 
     If a future Python stopped consulting the locale for a captured pipe, the
@@ -209,21 +251,27 @@ def test_subprocess_really_does_use_the_locale_codec(monkeypatch: pytest.MonkeyP
       tool "said nothing".
     * On POSIX the read is done by the parent, so the decode error is raised
       outright.
+
+    The probe runs in a child interpreter started with ``-X utf8=0`` because
+    the question is precisely whether Python consults the **locale** for a
+    captured pipe.  UTF-8 mode answers a different question: in that mode
+    ``subprocess`` always decodes as UTF-8 no matter what the locale claims,
+    because UTF-8 mode deliberately overrides the locale.  The child is
+    therefore put back into the locale-driven mode so the premise is checked
+    in the configuration it is actually about — and so the check no longer
+    depends on how the ambient environment happens to be configured.
     """
-    monkeypatch.setattr(locale, "getencoding", lambda: "cp1252")
-    try:
-        result = subprocess.run(
-            [
-                sys.executable,
-                "-c",
-                "import sys; sys.stdout.buffer.write(b'\\xc3\\x9d')",
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except UnicodeDecodeError:
-        # POSIX: the decode error surfaces from ``communicate``.
-        return
-    # Windows: the reader thread dies and the answer arrives empty.
-    assert result.stdout == ""
+    completed = subprocess.run(
+        [sys.executable, "-X", "utf8=0", "-c", LOCALE_CODEC_PROBE],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+
+    verdict = completed.stdout.strip()
+    assert verdict in {"RAISED", "EMPTY"}, (
+        "a captured pipe must be decoded with the locale's codec, but the "
+        f"probe reported {verdict!r}\n{completed.stderr}"
+    )
