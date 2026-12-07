@@ -5,7 +5,10 @@
 # user never installs anything into their system Python.
 #
 # Every one of them is a pure-Python wheel that ships for Windows, macOS and
-# Linux. There is no per-operating-system build and no compiler step.
+# Linux, so the engine installs identically on all three and needs no
+# compiler step. The *installers* are still built per operating system and
+# architecture, because each one bundles a platform-native FFmpeg, a
+# JavaScript runtime and the matching web view.
 
 # The downloader itself.
 yt-dlp>=2025.1.15

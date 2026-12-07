@@ -170,21 +170,25 @@ VyDrill/
 ├── apps/
 │   ├── desktop/
 │   │   ├── frontend/          React + TypeScript interface (the source)
-│   │   ├── shell/             pure-Python desktop shell, bridge and window
-│   │   └── legacy/            the retired Tauri host — reference only
-│   └── Mobile_apk/            the Android build (python-for-android)
+│   │   └── shell/             pure-Python desktop shell, bridge and window
+│   ├── Mobile_apk/            the Android build (python-for-android)
+│   └── installers/            the built release artefacts (not in git)
 ├── backend/
 │   ├── vydrill_engine/        the media engine
 │   └── tests/                 the engine's tests
 ├── build/
 │   ├── scripts/               build, verify and packaging scripts
-│   └── legacy/                the retired PyInstaller sidecar build
+│   ├── manifests/             the pinned FFmpeg manifests
+│   └── patches/               the build-time patches
 ├── certs/                     the PUBLIC release keys only
-├── docs/                      build documentation and screenshots
-├── scripts/                   signing and platform preparation
+├── docs/                      architecture, release notes and screenshots
+├── scripts/                   signing, publishing and platform preparation
 ├── tools/ffmpeg/              FFmpeg manifests and licences
 └── pyproject.toml             the single distribution definition
 ```
+
+The retired Rust/Tauri host and the retired PyInstaller sidecar build were
+removed from the tree; the engine is composed in-process by the shell now.
 
 ### The layers
 

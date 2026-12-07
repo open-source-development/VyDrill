@@ -28,6 +28,7 @@ rsync -a \
   --exclude='build-venv' \
   --exclude='build-venv-i386' \
   --exclude='build/installers' \
+  --exclude='apps/installers' \
   --exclude='dist' \
   --exclude='*.log' \
   --exclude='*.deb' \
@@ -36,6 +37,12 @@ rsync -a \
   --exclude='*.egg-info' \
   --exclude='apps/Mobile_apk' \
   --exclude='tools/ffmpeg' \
+  --exclude='certs/*.key' \
+  --exclude='certs/*.pfx' \
+  --exclude='certs/*.p12' \
+  --exclude='certs/*.keystore' \
+  --exclude='.env' \
+  --exclude='.env.*' \
   "$REPO_ROOT/" "$OUTPUT_DIR/"
 
 # Remove any Linux-specific build artifacts
@@ -57,7 +64,7 @@ This package contains all source files needed to build VyDrill Windows installer
 ```cmd
 python -m venv build-venv
 build-venv\Scripts\activate
-build-venv\Scripts\pip install pyinstaller yt-dlp pywebview cryptography requests websockets mutagen secretstorage curl_cffi urllib3
+build-venv\Scripts\pip install pyinstaller yt-dlp yt-dlp-ejs pywebview static-ffmpeg
 build-venv\Scripts\python.exe build/scripts/build_installers.py --arch both --platform windows --skip-deb --skip-tar
 ```
 
@@ -93,7 +100,7 @@ separate venv:
 
 ```cmd
 C:\Python312-32\python.exe -m venv build-venv-i386
-build-venv-i386\Scripts\pip install pyinstaller yt-dlp pywebview cryptography requests websockets mutagen secretstorage curl_cffi urllib3
+build-venv-i386\Scripts\pip install pyinstaller yt-dlp yt-dlp-ejs pywebview static-ffmpeg
 build-venv-i386\Scripts\python.exe build/scripts/build_installers.py --arch i386 --platform windows --skip-deb --skip-tar
 ```
 

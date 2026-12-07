@@ -80,10 +80,10 @@ timestamp.
 > The Authenticode certificate is **self-signed** for this release, so
 > Windows will report the signature as *untrusted* until it chains to a
 > public certificate authority. The public certificate is published as
-> `certs/codesign.crt` in the repository, which is enough to verify the
-> signature with `osslsigncode verify -CAfile`. The Android APKs are
-> signed with the release key and are signed with the v1 and v2 signature
-> schemes.
+> [`certs/codesign.crt`](https://github.com/open-source-development/VyDrill/blob/main/certs/codesign.crt)
+> in the repository, which is enough to verify the signature with
+> `osslsigncode verify -CAfile`. The Android APKs are signed with the
+> release key and carry the v1 and v2 signature schemes.
 
 ---
 
