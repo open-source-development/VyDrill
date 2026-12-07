@@ -11,6 +11,7 @@ and organising media — with a native window on Windows, Linux and macOS, and
 a full build on Android.**
 
 [![CI](https://github.com/open-source-development/VyDrill/actions/workflows/ci.yml/badge.svg)](https://github.com/open-source-development/VyDrill/actions/workflows/ci.yml)
+[![CI (macOS)](https://github.com/open-source-development/VyDrill/actions/workflows/ci-macos.yml/badge.svg)](https://github.com/open-source-development/VyDrill/actions/workflows/ci-macos.yml)
 [![Release](https://img.shields.io/github/v/release/open-source-development/VyDrill?label=release&color=blue)](https://github.com/open-source-development/VyDrill/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/open-source-development/VyDrill/total?label=downloads&color=blue)](https://github.com/open-source-development/VyDrill/releases)
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue?logo=python&logoColor=white)](https://www.python.org/)

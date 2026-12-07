@@ -18,6 +18,7 @@ out, and what a pull request is expected to contain.
 - [Setting up the project](#setting-up-the-project)
 - [Running the application](#running-the-application)
 - [Tests, linting and type checks](#tests-linting-and-type-checks)
+  - [What continuous integration runs](#what-continuous-integration-runs)
 - [Repository layout](#repository-layout)
 - [How a change is structured](#how-a-change-is-structured)
 - [Commit and pull request conventions](#commit-and-pull-request-conventions)
@@ -160,6 +161,39 @@ A few things to know about the suite:
   `pytest -m "not network"`.
 - The engine tests are under `backend/tests/`, the shell tests under
   `apps/desktop/shell/tests/`.
+- The media tests need **FFmpeg and FFprobe** on the machine. They skip
+  themselves when the tools are absent, so install them before you trust a
+  green run: `apt install ffmpeg`, `brew install ffmpeg` or
+  `choco install ffmpeg`.
+
+### What continuous integration runs
+
+| Workflow | Runner | What it covers |
+| -------- | ------ | -------------- |
+| `ci.yml` — *Lint and type check* | Linux | `ruff` and `mypy` |
+| `ci.yml` — *Python 3.11 / 3.12* | Linux, Windows | the whole test suite |
+| `ci.yml` — *Frontend* | Linux | lint, types, tests, production build |
+| `ci.yml` — *Distribution* | Linux | the wheel, the source distribution, the portable bundle |
+| `ci.yml` — *Repository hygiene* | Linux | dependency audits, secret scans, packaging guards |
+| `ci-macos.yml` — *Python 3.12* | macOS | the whole test suite |
+
+Two details are worth knowing:
+
+- **FFmpeg is provisioned on every runner.** The engine needs FFmpeg and
+  FFprobe to probe a file, to discover the formats it may offer and to
+  convert anything; the installers bundle them. The test environment
+  therefore installs them too, with the package manager of the runner
+  (`.github/actions/provision-ffmpeg`). Without them the media tests would
+  quietly skip themselves, and the coverage would silently disappear.
+- **The macOS leg has a workflow of its own.** The macOS runner pool is the
+  scarcest resource in the hosted fleet, and a job that waits for a runner
+  can be cancelled by the platform before it is ever scheduled. Running the
+  macOS leg on its own — as a single job, and additionally on a nightly
+  schedule — keeps a starved runner from turning the main matrix red.
+
+Every failing job publishes the names of the failing tests in its job summary
+and as annotations on the check, so a failure can be diagnosed without access
+to the private logs.
 
 ---
 
