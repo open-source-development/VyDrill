@@ -373,10 +373,24 @@ def test_cancellation_stops_the_process(
     )
 
     cancel = threading.Event()
-    threading.Timer(0.4, cancel.set).start()
+    started: list[subprocess.Popen[bytes]] = []
 
-    with pytest.raises(MediaProcessError):
-        service.run(args, cancel_event=cancel)
+    def cancel_while_running(process: subprocess.Popen[bytes]) -> None:
+        """Ask for the cancellation as soon as FFmpeg is running.
+
+        The request is made from the start callback rather than from a timer,
+        so the test does not depend on how quickly the machine encodes: the
+        cancellation is always seen while the process is still alive.
+        """
+        started.append(process)
+        cancel.set()
+
+    with pytest.raises(MediaProcessError) as error:
+        service.run(args, cancel_event=cancel, on_start=cancel_while_running)
+
+    assert error.value.code == "MEDIA_PROCESS_CANCELLED"
+    # The process really was stopped rather than left behind.
+    assert started and started[0].poll() is not None
 
 
 def test_arguments_are_lists_not_strings(binaries: BinaryManager) -> None:
