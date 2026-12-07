@@ -9,9 +9,14 @@
 #   ./sign_installers.sh --gpg-key <key-id> [--cert <pfx>] [--cert-pass <password>]
 #                          [--ca-file <crt>]
 #
+# The certificate password is never stored in this repository.  Supply it
+# through the VYDRILL_CERT_PASS environment variable, or with --cert-pass
+# (which is visible in the process list and should only be used on a trusted
+# machine).  Without either, the script prompts for it without echoing.
+#
 # Examples:
-#   ./sign_installers.sh --gpg-key 1600BAA9C673E1A4 \
-#       --cert certs/codesign.pfx --cert-pass <redacted> --ca-file certs/codesign.crt
+#   VYDRILL_CERT_PASS='...' ./sign_installers.sh --gpg-key 1600BAA9C673E1A4 \
+#       --cert certs/codesign.pfx --ca-file certs/codesign.crt
 #
 #   ./sign_installers.sh --gpg-key 1600BAA9C673E1A4   # Linux artefacts only
 #
@@ -31,7 +36,7 @@ CERTS_DIR="${CERTS_DIR:-$REPO_ROOT/certs}"
 
 GPG_KEY=""
 CERT=""
-CERT_PASS=""
+CERT_PASS="${VYDRILL_CERT_PASS:-}"
 CA_FILE=""
 SIGN_ROLE="${SIGN_ROLE:-builder}"
 TIMESTAMP_URL="${TIMESTAMP_URL:-http://timestamp.digicert.com}"
@@ -170,6 +175,11 @@ if [ -n "$CERT" ]; then
     if [ ! -f "$CERT" ]; then
         echo "ERROR: certificate not found: $CERT" >&2
         exit 1
+    fi
+    if [ -z "$CERT_PASS" ]; then
+        read -r -s -p "Password for $CERT: " CERT_PASS
+        echo
+        export VYDRILL_CERT_PASS="$CERT_PASS"
     fi
     CERT="$(cd "$(dirname "$CERT")" && pwd)/$(basename "$CERT")"
     if [ -n "$CA_FILE" ]; then

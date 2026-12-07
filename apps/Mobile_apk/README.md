@@ -253,10 +253,11 @@ Prerequisites:
 - python-for-android 2026.5.9.
 
 The checked-in build script uses the provisioned tool locations on this
-machine:
+machine. Point it at your Android SDK with `ANDROID_SDK_ROOT` (or
+`ANDROID_HOME`):
 
 ```bash
-cd <repository-root>
+export ANDROID_SDK_ROOT="$HOME/Android/Sdk"
 ./apps/Mobile_apk/build.sh
 ```
 
@@ -353,9 +354,10 @@ covers both files.
 
 The script creates a local release keystore at
 `signing/vydrill-release.keystore` when it does not exist. The default alias
-and password are `vydrill` and `<redacted>`; override them with
-`VYDRILL_RELEASE_ALIAS` and `VYDRILL_RELEASE_PASSWORD` for another signing
-identity.
+is `vydrill`; the keystore password is never stored in this repository. Set
+`VYDRILL_RELEASE_PASSWORD` to use an existing keystore, or run the script
+interactively and it will prompt for the password without echoing it. Use
+`VYDRILL_RELEASE_ALIAS` to select a different key alias.
 
 ## Android storage model
 

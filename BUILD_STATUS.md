@@ -92,21 +92,45 @@ gpg --verify apps/installers/vydrill-1.0.0-windows-i386.tar.xz.asc apps/installe
 ```
 
 ### .msi — Authenticode (osslsigncode)
-Certificate: `certs/codesign.pfx` (password `<redacted>`), timestamp via `http://timestamp.digicert.com`
+Certificate: `certs/codesign.pfx` (password supplied through the
+`VYDRILL_CERT_PASS` environment variable — it is never stored in this
+repository), timestamp via `http://timestamp.digicert.com`
+
+The certificate is **self-signed** and chains to no public trust root, so
+Windows reports the signature as untrusted. The public certificate is
+published as `certs/codesign.crt` so that the signature can be checked with
+`osslsigncode verify -CAfile`; see the rotation notice above for its
+current fingerprint.
 
 ```bash
 osslsigncode verify -CAfile certs/codesign.crt -in apps/installers/vydrill-1.0.0-windows-amd64.msi
 osslsigncode verify -CAfile certs/codesign.crt -in apps/installers/vydrill-1.0.0-windows-i386.msi
 ```
 
+### .apk — Android signature scheme v1 + v2 (`apksigner`)
+Key: `apps/Mobile_apk/signing/vydrill-release.keystore`, alias `vydrill`
+(password supplied through `VYDRILL_RELEASE_PASSWORD` — never stored in
+this repository)
+
+```bash
+$ANDROID_SDK/build-tools/37.0.0/apksigner verify --print-certs \
+    apps/Mobile_apk/VyDrill-1.0.0-universal.apk
+```
+
 ### Signing script
 `scripts/sign_installers.sh` handles all three formats:
 ```bash
-./scripts/sign_installers.sh \
+VYDRILL_CERT_PASS='...' ./scripts/sign_installers.sh \
     --gpg-key 1600BAA9C673E1A4 \
-    --cert certs/codesign.pfx --cert-pass <redacted> \
+    --cert certs/codesign.pfx \
     --ca-file certs/codesign.crt \
     --skip-existing-msi
+```
+
+### Release manifest script
+`scripts/make_release_manifest.sh` writes the signed `SHA256SUMS` manifest:
+```bash
+./scripts/make_release_manifest.sh --gpg-key 1600BAA9C673E1A4
 ```
 
 ### GPG public key (for verifying signatures)
@@ -119,23 +143,73 @@ gpg --import certs/vydrill-release-signing-key.asc
 
 ## 📦 SHA256 Checksums
 
+The authoritative manifest is `apps/installers/SHA256SUMS`, signed with the
+release GPG key (`apps/installers/SHA256SUMS.asc`). It covers the installers,
+the detached signatures and the Android APKs:
+
 ```
 9568d5818ce0313b489036c067084c9b8566595d026d0a157c9c0bbfd7a602c0  vydrill-1.0.0-linux-amd64.deb
-e447afdb67b39eff07d8f4558cee904ed8119970cb884dffc0dc25e66bf602fa  vydrill-1.0.0-linux-i386.deb
 c7f2e615220fc09bcad815961b4fcc73bccc17d3d4d9dd8ce48c4cfaf13130d3  vydrill-1.0.0-linux-amd64.tar.xz
+e447afdb67b39eff07d8f4558cee904ed8119970cb884dffc0dc25e66bf602fa  vydrill-1.0.0-linux-i386.deb
 8a782576d7ee0a271de2bf9ab2d55b68db004cf47a4fca629669abc974a49ebd  vydrill-1.0.0-linux-i386.tar.xz
 10bc954819fc9791e760a25a36907909b4f3fad18b10ed979007c60d3e4360be  vydrill-1.0.0-windows-amd64.tar.xz
 07edd57432fd41b7f5c7fa13d28a8b94c16dde70efec60a53bbfd8d3772e3c96  vydrill-1.0.0-windows-i386.tar.xz
-2c58b3207585b40cb39aac25edaaf4b2b8315955a9adf05ca021f4235b9ba123  vydrill-1.0.0-windows-amd64.msi
-9b2d704864b9d8de0ae889ec86a59afe72dd39af43cf0c5a38471c960b7dccfa  vydrill-1.0.0-windows-i386.msi
+c961d3b50cdf5cd56f439085e510fe5677e54791b8ec6f57ef07705ba3f406bd  vydrill-1.0.0-windows-amd64.msi
+2d1122b89308f99d217edacf567562624082435d68eecfe60fb20a4404df1624  vydrill-1.0.0-windows-i386.msi
 ```
 
-> Regenerate with `cd apps/installers && sha256sum *.deb *.tar.xz *.msi`.
-> The `.asc` files are excluded — their checksums change every time the
-> archive is re-signed.
-> These checksums are for the artefacts built **after** the
-> platform-purity fixes (the foreign `webview/lib` and `clr_loader` binaries
-> were pruned and the bundles were rebuilt and re-signed).
+> Regenerate with
+> `bash scripts/make_release_manifest.sh --gpg-key 1600BAA9C673E1A4`.
+> The script refuses to publish a partial manifest: if one artefact is
+> missing, it exits non-zero instead of writing a shorter list.
+>
+> The `.msi` checksums changed when the artefacts were re-signed with the
+> rotated Authenticode certificate (see below).
+
+### Android APKs
+
+```
+73af6f542c5174c0381d135701be2666cb40bfd216f5cb125b9eb3fcb078dce1  VyDrill-1.0.0-universal.apk
+9adbb05402e223fa1c3be1236bdbaf207468148f9e9ed91e49734eabe5aa8eb4  VyDrill-1.0.0-arm64-v8a.apk
+6d6c1c766cebb0ccce54e86b347590cb90cfdce28a0328e1d43937c882819bd8  VyDrill-1.0.0-armeabi-v7a.apk
+73af6f542c5174c0381d135701be2666cb40bfd216f5cb125b9eb3fcb078dce1  VyDrill.apk
+6a25616a9ed76dc88df2fadd58dca552236becb59e06d2bfedba8d60c52e33cd  VyDrill-YouTube-1.0.0-universal.apk
+9e120e8425f49fa5b0d0f72abe4f175d99c5948ce0d6ab95295ca8ed2952161b  VyDrill-YouTube-1.0.0-arm64-v8a.apk
+8d85dde4a81889e278464608cfa62f433ef19b65c103a8df1de178412878ce5e  VyDrill-YouTube-1.0.0-armeabi-v7a.apk
+6a25616a9ed76dc88df2fadd58dca552236becb59e06d2bfedba8d60c52e33cd  VyDrill-YouTube.apk
+```
+
+`VyDrill.apk` is a byte-identical copy of the universal build and
+`VyDrill-YouTube.apk` of the YouTube universal build; both are published so
+that a user can download a stable, version-independent name.
+
+---
+
+## 🔁 Signing Credential Rotation (2026-12-07)
+
+The release passwords that were previously hardcoded in the repository
+history are treated as compromised and have been revoked. Both signing
+credentials were regenerated from scratch:
+
+| Credential | Before | After |
+|---|---|---|
+| Android release keystore | `apps/Mobile_apk/signing/vydrill-release.keystore`, old password revoked | New PKCS#12 keystore, 4096-bit RSA, alias `vydrill`, fingerprint `A6:00:48:9F:4A:06:DE:E3:ED:98:13:06:8F:3C:0B:90:B2:A8:70:35:2B:C5:17:88:BF:51:A5:A3:04:B2:C7:E7`, valid until 2054 |
+| Authenticode certificate | `certs/codesign.*`, old password revoked | New self-signed RSA-4096 certificate, SHA-256 `2B:24:ED:3F:50:2A:14:A5:C8:FA:E7:BF:82:4F:22:5D:4A:D1:F7:AE:3F:DE:92:D1:D9:AF:AA:EE:FB:39:05:11`, valid until 2036 |
+
+Every APK and every MSI was re-signed with the new material and re-verified
+afterwards. The new passwords are stored **outside** the repository in
+`~/.vydrill/credentials.env` (mode `0600`) and are supplied to the build
+through `VYDRILL_RELEASE_PASSWORD` and `VYDRILL_CERT_PASS`.
+
+The rotation is reproducible with:
+
+```bash
+bash scripts/rotate_signing_credentials.sh
+```
+
+The GPG release key was **not** rotated: its private half never lived in the
+repository, so it was never exposed.
+
 
 
 ---
@@ -472,6 +546,9 @@ only the embedded GUI view is blocked by Wine's Edge limitation.
 |------|---------|
 | `build/scripts/build_installers.py` | Main build script (PyInstaller, .deb, .tar.xz, .msi) |
 | `scripts/sign_installers.sh` | Signs .deb (dpkg-sig), .tar.xz (GPG), .msi (osslsigncode) |
+| `scripts/make_release_manifest.sh` | Writes and GPG-signs the release `SHA256SUMS` manifest |
+| `scripts/rotate_signing_credentials.sh` | Revokes and regenerates the release signing credentials |
+| `scripts/create_codesign_cert.sh` | Creates the self-signed Authenticode certificate |
 | `scripts/build_i386_linux.py` | Automated 32-bit Linux build with interpreter swap |
 | `build/scripts/qt_blocker_hook.py` | Runtime hook blocking Qt imports (saves ~200 MB) |
 | `build/scripts/entry_point.py` | PyInstaller entry point (`vydrill_desktop.app:run`) |
@@ -483,7 +560,7 @@ only the embedded GUI view is blocked by Wine's Edge limitation.
 | `build/scripts/bundle_audit.py` | Platform/architecture purity gate (PE, ELF, Mach-O) |
 | `apps/installers/` | All 8 built + signed installer artifacts (+4 .asc) — release assets, not committed |
 | `dist/windows_build_package/` | Ready-to-transfer Windows build source |
-| `certs/codesign.pfx` / `codesign.p12` | Authenticode signing cert (password `<redacted>`) — **not committed** |
+| `certs/codesign.pfx` / `codesign.p12` | Authenticode signing cert (password in `VYDRILL_CERT_PASS`) — **not committed** |
 | `certs/codesign.crt` | Authenticode cert public key (for `osslsigncode verify -CAfile`) |
 | `certs/vydrill-release-signing-key.asc` | GPG public key for deb/tar.xz signature verification |
 | `BUILD_INSTALLERS.md` | Complete build documentation |

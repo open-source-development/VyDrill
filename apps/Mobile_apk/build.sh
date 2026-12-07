@@ -21,13 +21,16 @@ BUILD_DIR="$MOBILE_DIR/.build"
 STAGE_DIR="$BUILD_DIR/python"
 TOOLCHAIN_ROOT="${VYDRILL_TOOLCHAIN_ROOT:-$HOME/.cache/vydrill-toolchains}"
 P4A_BIN="${VYDRILL_P4A_BIN:-$TOOLCHAIN_ROOT/p4a/bin/p4a}"
-SDK_DIR="${ANDROID_SDK_ROOT:-<android-sdk-root>}"
+SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Android/Sdk}}"
 NDK_DIR="${ANDROID_NDK_DIR:-$SDK_DIR/ndk/28.2.13676358}"
 JAVA_HOME="${JAVA_HOME:-$TOOLCHAIN_ROOT/jdk17}"
 P4A_STORAGE="${VYDRILL_P4A_STORAGE:-$HOME/.cache/vydrill-p4a-build}"
 RELEASE_STORE="$MOBILE_DIR/signing/vydrill-release.keystore"
 RELEASE_ALIAS="${VYDRILL_RELEASE_ALIAS:-vydrill}"
-RELEASE_PASSWORD="${VYDRILL_RELEASE_PASSWORD:-<redacted>}"
+# The keystore password is never stored in this repository.  Supply it through
+# VYDRILL_RELEASE_PASSWORD; without it the script prompts for it without
+# echoing.
+RELEASE_PASSWORD="${VYDRILL_RELEASE_PASSWORD:-}"
 ANDROID_API="${VYDRILL_ANDROID_API:-36}"
 NDK_API="${VYDRILL_NDK_API:-21}"
 PYTHON_VERSION="${VYDRILL_PYTHON_VERSION:-3.14.2}"
@@ -144,6 +147,21 @@ if [[ ! -f "$STAGE_DIR/vydrill_desktop/static/index.html" ]]; then
 fi
 if [[ ! -f "$STAGE_DIR/vydrill_desktop/static/legacy/index.html" ]]; then
     echo "The Android-legacy frontend bundle is missing from vydrill_desktop/static/legacy." >&2
+    exit 2
+fi
+
+if [[ -z "$RELEASE_PASSWORD" ]]; then
+    if [[ -t 0 ]]; then
+        read -r -s -p "Password for $RELEASE_STORE: " RELEASE_PASSWORD
+        echo
+    else
+        echo "ERROR: VYDRILL_RELEASE_PASSWORD is not set and no terminal is attached." >&2
+        echo "       Export VYDRILL_RELEASE_PASSWORD and run the build again." >&2
+        exit 2
+    fi
+fi
+if [[ -z "$RELEASE_PASSWORD" ]]; then
+    echo "ERROR: the release keystore password must not be empty." >&2
     exit 2
 fi
 
