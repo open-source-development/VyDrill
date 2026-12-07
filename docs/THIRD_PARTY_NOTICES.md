@@ -2,17 +2,24 @@
 
 **Project:** VyDrill — "From Stream to Storage"
 **Version:** 1.0.0
-**Controlling baseline:** [`ARCHITECTURE.md`](./ARCHITECTURE.md) §11.4, §19
+**Applies to:** every published VyDrill release
 
 VyDrill redistributes and depends on the third-party software listed below.
 This file is regenerated for every release and must match the dependencies
 actually shipped. The FFmpeg-specific notice that ships alongside the bundled
 binaries is [`../tools/ffmpeg/licenses/THIRD_PARTY_NOTICES.md`](../tools/ffmpeg/licenses/THIRD_PARTY_NOTICES.md).
 
-VyDrill ships **one** OS-neutral distribution. It contains no native
-executables: the application is pure Python plus a compiled web interface.
-FFmpeg and FFprobe are the only platform-specific binaries, and they are
-resolved at runtime rather than bundled.
+VyDrill is delivered in two forms. The **Python distributions** — the wheel,
+the source distribution and the portable bundle — are OS-neutral and contain
+no native executables: the application is pure Python plus a compiled web
+interface. The **desktop installers** are built per operating system and
+architecture and are self-contained; they bundle the Python runtime, every
+dependency, the JavaScript runtime and FFmpeg, so that no system Python is
+required on the target machine. FFmpeg and FFprobe are the only
+platform-specific binaries in either form.
+
+The exact third-party components carried by each installer are listed below
+and are the same as the ones the Python distribution depends on.
 
 ---
 
@@ -266,9 +273,9 @@ dependencies**. They are recorded here for audit purposes only:
 | `@tauri-apps/plugin-opener` | MIT / Apache-2.0 | Removed |
 
 The same applies to the retired Rust crates (`tauri`, `serde`, `tokio` and the
-rest of the host's dependency tree): the host now lives in
-`apps/desktop/legacy/tauri-host/` as reference material and is neither built
-nor shipped.
+rest of the host's dependency tree): the host has been removed from the tree
+entirely. It is neither built nor shipped, and its sources are not part of
+this repository.
 
 ---
 

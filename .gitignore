@@ -15,6 +15,11 @@ htmlcov/
 /backend/build/
 /backend/dist/
 *.spec
+# setuptools' staging directories. `python -m build` copies the packages
+# into build/lib before it writes the wheel; that copy is generated, not
+# source, and it must never be committed.
+/build/lib/
+/build/bdist.*/
 
 # --- Node ---
 node_modules/
@@ -32,13 +37,11 @@ apps/desktop/frontend/src/**/*.d.ts
 apps/desktop/frontend/src/**/*.js.map
 apps/desktop/frontend/src/**/*.d.ts.map
 
-# --- Rust (retired Tauri host, kept for reference only) ---
+# --- Rust ---
+# The Rust/Tauri desktop host was retired and removed from the tree. Keep the
+# generic Cargo build output ignored so a stray local checkout cannot be
+# committed by accident.
 target/
-apps/desktop/legacy/tauri-host/gen/
-apps/desktop/legacy/tauri-host/binaries/*
-!apps/desktop/legacy/tauri-host/binaries/.gitkeep
-apps/desktop/legacy/tauri-host/icons/android/
-apps/desktop/legacy/tauri-host/icons/ios/
 
 # --- FFmpeg ---
 # The extracted source tree is large. Keep the archive and its checksum in

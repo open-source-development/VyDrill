@@ -1,9 +1,9 @@
 /**
  * Shared types for the VyDrill IPC contract.
  *
- * These mirror the payloads defined in `docs/ARCHITECTURE.md` and the
- * engine's `ipc/protocol.py`. The Rust host relays these messages between the
- * frontend and the Python sidecar unchanged.
+ * These mirror the payloads defined by the engine's `ipc/protocol.py` and
+ * validated in `ipc/server.py`. The bridge relays these messages between the
+ * frontend and the Python engine unchanged.
  */
 
 export const PROTOCOL_VERSION = 1;
