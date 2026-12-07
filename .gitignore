@@ -33,9 +33,13 @@ pnpm-debug.log*
 # be collected as a duplicate test by Vitest.
 apps/desktop/frontend/src/**/*.js
 apps/desktop/frontend/src/**/*.jsx
-apps/desktop/frontend/src/**/*.d.ts
 apps/desktop/frontend/src/**/*.js.map
-apps/desktop/frontend/src/**/*.d.ts.map
+#
+# Ambient declaration files are the exception: `vite-env.d.ts` and
+# `legacy-modules.d.ts` are hand-written source, they describe the modules
+# that have no types of their own, and the interface does not compile
+# without them. The TypeScript project emits nothing (`noEmit`), so a
+# generated `.d.ts` cannot appear next to the sources in the first place.
 
 # --- Rust ---
 # The Rust/Tauri desktop host was retired and removed from the tree. Keep the

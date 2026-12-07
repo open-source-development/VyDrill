@@ -82,7 +82,8 @@ jobs:
           pip install -e ".[dev]"
 
       - name: Test
-        run: pytest -v
+        shell: bash
+        run: scripts/ci/summarise_test_output.sh "pytest" python -m pytest -v
 
       - name: Upload the test report on failure
         if: failure()
@@ -137,7 +138,8 @@ jobs:
           pip install -e ".[dev]"
 
       - name: Run the media and processing tests
-        run: pytest -v backend/tests/test_media.py backend/tests/test_processing_pipeline.py
+        shell: bash
+        run: scripts/ci/summarise_test_output.sh "the media suite" python -m pytest -v backend/tests/test_media.py backend/tests/test_processing_pipeline.py
 
   frontend:
     name: Frontend
@@ -188,8 +190,8 @@ jobs:
         run: npm run typecheck
 
       - name: Test
-        working-directory: apps/desktop/frontend
-        run: npm test
+        shell: bash
+        run: scripts/ci/summarise_test_output.sh "vitest" npm --prefix apps/desktop/frontend test
 
       - name: Build
         working-directory: apps/desktop/frontend
@@ -224,7 +226,9 @@ jobs:
       - name: Build the wheel, the source distribution and the portable bundle
         run: |
           python -m pip install --upgrade pip
-          pip install "build>=1.2" wheel
+          # The build runs without isolation, so the build backend has to be
+          # present: Python 3.12 no longer ships setuptools.
+          pip install "setuptools>=77" "build>=1.2" wheel
           python build/scripts/build_distribution.py --no-isolation
 
       - name: Check the produced artefacts
@@ -319,7 +323,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
           pip install pip-audit
-          pip-audit --strict
+          # The project itself is not published on PyPI, so it cannot be
+          # audited. The resolved dependency set is frozen without it, and
+          # that set is audited instead; the audit stays strict.
+          pip freeze --exclude-editable > requirements-audit.txt
+          pip-audit --strict --requirement requirements-audit.txt
 
       - name: Audit the Node dependencies
         working-directory: apps/desktop/frontend
