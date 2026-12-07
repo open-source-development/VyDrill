@@ -1176,6 +1176,11 @@ def main(argv: list[str] | None = None) -> int:
     entitlements.parent.mkdir(parents=True, exist_ok=True)
     entitlements.write_text(ENTITLEMENTS, encoding="utf-8")
 
+    # The artefacts are written here. The folder is created up front so that
+    # the summary at the end of the run can list it even when every artefact
+    # was skipped.
+    INSTALLERS_DIR.mkdir(parents=True, exist_ok=True)
+
     for arch in arches:
         print(f"\n{'=' * 60}")
         print(f"Building macOS {arch}")
