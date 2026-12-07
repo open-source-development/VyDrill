@@ -83,6 +83,8 @@ jobs:
 
       - name: Test
         shell: bash
+        env:
+          CI_TEST_LOG_FILE: ${{ github.workspace }}/.ci-logs/pytest-${{ matrix.os }}-py${{ matrix.python-version }}.log
         run: scripts/ci/summarise_test_output.sh "pytest" python -m pytest -v
 
       - name: Upload the test report on failure
@@ -90,7 +92,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: pytest-${{ matrix.os }}-py${{ matrix.python-version }}
-          path: ${{ github.workspace }}/.ci-data/logs
+          path: |
+            ${{ github.workspace }}/.ci-logs
+            ${{ github.workspace }}/.ci-data/logs
           retention-days: 7
           if-no-files-found: ignore
 
@@ -139,7 +143,18 @@ jobs:
 
       - name: Run the media and processing tests
         shell: bash
+        env:
+          CI_TEST_LOG_FILE: ${{ github.workspace }}/.ci-logs/pytest-ffmpeg-${{ matrix.os }}.log
         run: scripts/ci/summarise_test_output.sh "the media suite" python -m pytest -v backend/tests/test_media.py backend/tests/test_processing_pipeline.py
+
+      - name: Upload the test report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-ffmpeg-${{ matrix.os }}
+          path: ${{ github.workspace }}/.ci-logs
+          retention-days: 7
+          if-no-files-found: ignore
 
   frontend:
     name: Frontend
@@ -191,7 +206,19 @@ jobs:
 
       - name: Test
         shell: bash
+        env:
+          CI_TEST_LOG_FILE: ${{ github.workspace }}/.ci-logs/vitest.log
+          CI_TEST_PATH_PREFIX: apps/desktop/frontend/
         run: scripts/ci/summarise_test_output.sh "vitest" npm --prefix apps/desktop/frontend test
+
+      - name: Upload the test report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vitest
+          path: ${{ github.workspace }}/.ci-logs
+          retention-days: 7
+          if-no-files-found: ignore
 
       - name: Build
         working-directory: apps/desktop/frontend
