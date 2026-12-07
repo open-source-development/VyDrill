@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/open-source-development/VyDrill/blob/main/SECURITY.md
+    about: Report a security problem privately — please do not open a public issue.
+  - name: Licence, terms or commercial use
+    url: mailto:osdev.admin@gmail.com
+    about: The VyDrill Educational Use Licence is not an open-source licence; ask about permission here.
+  - name: The application itself
+    url: mailto:osdev.admin@gmail.com
+    about: Support requests — attach the diagnostics bundle exported from the Diagnostics screen.

@@ -1,0 +1,59 @@
+name: Feature request
+description: Suggest an improvement to VyDrill.
+title: "[Feature] "
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you. A feature request is much more useful when it describes the
+        problem rather than the solution — "I lose the setting when the
+        window is too narrow" leads to a better discussion than "add a
+        sidebar toggle".
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: What are you trying to do that VyDrill makes hard today?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like to happen?
+      description: >
+        If you already have an idea of the interface, describe it. A sketch in
+        words is fine.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you have considered
+      description: >
+        Including how you solve the problem today, if you do.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part of VyDrill?
+      options:
+        - Desktop application
+        - Android application
+        - The media engine
+        - The installers and the build
+        - Documentation
+        - Something else
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched the existing issues for this one.
+          required: true

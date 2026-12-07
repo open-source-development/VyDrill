@@ -1,0 +1,114 @@
+name: Bug report
+description: Something in VyDrill does not work the way it should.
+title: "[Bug] "
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for taking the time to report this.
+
+        **Do not report security problems here.** Follow the process in
+        [SECURITY.md](../blob/main/SECURITY.md) instead.
+
+        The most useful thing you can attach is the **diagnostics bundle**:
+        open the *Diagnostics* screen in VyDrill and use its export button.
+        It contains the binary health check, the JavaScript runtime and solver
+        versions, the FFmpeg capabilities and the recent engine log — and
+        nothing that identifies your machine.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you see, and what did you expect instead?
+      placeholder: |
+        I pasted a URL into the Downloader and chose the 1080p format.
+        I expected the job to reach "Completed", but it shows a red error row
+        and the Failed counter went up by one.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      value: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: VyDrill version
+      placeholder: "1.0.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Windows
+        - macOS
+        - Linux
+        - Android
+    validations:
+      required: true
+
+  - type: input
+    id: os-version
+    attributes:
+      label: Operating system and version
+      description: >
+        For example "Windows 11 23H2 (x64)", "Ubuntu 24.04 (amd64)",
+        "macOS 15.1 (arm64)" or "Android 13 (API 33)".
+    validations:
+      required: true
+
+  - type: input
+    id: architecture
+    attributes:
+      label: Architecture
+      description: amd64, i386, arm64 or armeabi-v7a.
+      placeholder: amd64
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install-method
+    attributes:
+      label: How did you install VyDrill?
+      options:
+        - Desktop installer (.deb / .msi / .app / .dmg)
+        - Portable archive (.tar.xz)
+        - Android APK
+        - From source (run.sh / run.bat / pip install)
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics bundle
+      description: >
+        Paste the contents of the exported diagnostics file here, or drag the
+        file into the issue.
+      render: text
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched the existing issues for this one.
+          required: true
+        - label: >
+            I read the legal boundary in the README — this is content I own,
+            am licensed to use, or where the source explicitly authorises
+            downloading.
+          required: true

@@ -9,6 +9,16 @@ designed against and the controls that address them.
 
 ---
 
+## Table of contents
+
+1. [Product boundary](#1-product-boundary)
+2. [Threat model](#2-threat-model)
+3. [Privacy](#3-privacy)
+4. [Reporting a vulnerability](#4-reporting-a-vulnerability)
+5. [Supported versions](#5-supported-versions)
+
+---
+
 ## 1. Product boundary
 
 VyDrill retrieves media **only** where the user owns the content, has
@@ -22,8 +32,7 @@ It must **not**:
 - scrape sites in violation of their terms, `robots.txt` or rate limits.
 
 A URL being publicly viewable does not automatically make it downloadable.
-Each source adapter is reviewed individually before it is enabled; the review
-is recorded in the decision log.
+Each source adapter is reviewed individually before it is enabled.
 
 The engine enforces this at the adapter layer: yt-dlp's own extraction
 limits apply, and DRM-protected or access-restricted streams are surfaced as
@@ -147,12 +156,13 @@ follows the cookie-or-token rule. Tests:
 | Control | Implementation |
 | ------- | -------------- |
 | Pinned dependencies | Lockfiles sit beside their manifests; releases use exact versions, never `latest`. |
-| No native build step | The application is pure Python, so the wheel's contents are auditable without a compiler toolchain. |
+| No native build step for the application | The application is pure Python, so the wheel's contents are auditable without a compiler toolchain. |
 | Checksums | Every asset shipped in the interface has a SHA-256 in `vydrill-ui.json`. |
 | SBOM | Generated per release and published alongside the artefacts. |
 | No silent binary replacement | `diagnostics.fetch_binaries` is the only download trigger, it is user-initiated, and it never replaces a working binary without the user asking. |
 | Dependency scanning | `pip-audit --strict` and `npm audit --audit-level=high` run in CI. |
 | No committed binaries | A CI check fails the build if an FFmpeg executable is found in the repository. |
+| No private signing material | `.gitignore` excludes `*.pfx`, `*.p12`, `*.key`, `*.pem`, `*.jks`, `*.keystore` and `.env*`. Only the public GPG key and the public certificate are tracked. |
 
 ### 2.8 Malicious media files
 
@@ -202,6 +212,54 @@ no data anywhere.
 
 ## 4. Reporting a vulnerability
 
-Please report security issues privately rather than in a public issue.
-Include the affected version, the platform, and a reproduction if you have
-one.
+Please report security issues **privately**, not in a public issue.
+
+**Email:** osdev.admin@gmail.com
+
+Please include:
+
+- the affected version of VyDrill and the platform,
+- a description of the issue and its impact,
+- a reproduction, if you have one,
+- any proof-of-concept material — **as text in the email or as an
+  attachment**, not as a public link to a fork.
+
+You will get an acknowledgement of the report. If the issue is confirmed, a
+fix and a credit will be published in the next release. If the report is
+declined, you will be told why.
+
+**Please do not:**
+
+- open a public issue or a pull request for an unfixed vulnerability,
+- run the exploit against anything other than your own machine,
+- disclose the issue publicly before a fix is available.
+
+### Scope
+
+The following are **in scope**:
+
+- the local bridge's authentication, authorisation and origin checks;
+- the IPC command allowlist and the payload validation;
+- the URL policy, the filename sanitisation and the path containment;
+- the redaction of secrets in logs and diagnostic bundles;
+- the integrity of the release artefacts and the verification instructions.
+
+The following are **out of scope**:
+
+- yt-dlp's own behaviour, and the behaviour of the sites it talks to;
+- FFmpeg's own behaviour;
+- the absence of DRM circumvention — that is the product's boundary by
+  design, not a defect;
+- reports from automated scanners that do not demonstrate a concrete impact
+  on VyDrill.
+
+---
+
+## 5. Supported versions
+
+| Version | Supported |
+| ------- | --------- |
+| 1.0.x | Yes |
+| < 1.0 | No — upgrade to the latest release |
+
+Security fixes are published in the next release of the supported line.

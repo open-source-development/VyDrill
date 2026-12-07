@@ -1,0 +1,38 @@
+name: Support question
+description: Ask how to do something with VyDrill.
+title: "[Question] "
+labels: ["question"]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: Your question
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: VyDrill version
+      placeholder: "1.0.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Windows
+        - macOS
+        - Linux
+        - Android
+    validations:
+      required: true
+
+  - type: markdown
+    attributes:
+      value: |
+        If your question is about a licence, the terms, or commercial use,
+        write to **osdev.admin@gmail.com** — the "Terms & Legal" screen in the
+        application carries the same address.
