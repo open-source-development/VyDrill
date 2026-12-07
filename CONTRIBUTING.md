@@ -175,7 +175,7 @@ A few things to know about the suite:
 | `ci.yml` — *Frontend* | Linux | lint, types, tests, production build |
 | `ci.yml` — *Distribution* | Linux | the wheel, the source distribution, the portable bundle |
 | `ci.yml` — *Repository hygiene* | Linux | dependency audits, secret scans, packaging guards |
-| `ci-macos.yml` — *Python 3.12* | macOS | the whole test suite |
+| `ci-macos.yml` — *Python 3.12* | macOS (Intel) | the whole test suite |
 
 Two details are worth knowing:
 
@@ -190,6 +190,14 @@ Two details are worth knowing:
   can be cancelled by the platform before it is ever scheduled. Running the
   macOS leg on its own — as a single job, and additionally on a nightly
   schedule — keeps a starved runner from turning the main matrix red.
+- **The macOS job runs on the Intel image.** `macos-latest` points at the
+  Apple Silicon image, and the hosted arm64 macOS capacity is currently so
+  constrained that a job waiting for one is cancelled after fifteen minutes
+  with *"The job was not acquired by Runner of type hosted even after
+  multiple attempts"*. The Intel image (`macos-26-intel`) is a separate,
+  healthy pool. The suite is architecture-independent; the parts of the
+  macOS build that are not are covered by `build/scripts/build_macos.py`,
+  which needs a macOS host with a signing identity.
 
 Every failing job publishes the names of the failing tests in its job summary
 and as annotations on the check, so a failure can be diagnosed without access

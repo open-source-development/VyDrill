@@ -40,8 +40,22 @@ jobs:
   macos:
     # One Python version: 3.12 is the version the release artefacts are built
     # with.  The 3.11 leg is covered by the Linux and the Windows matrix.
-    name: Python 3.12 (macos-latest)
-    runs-on: macos-latest
+    #
+    # The runner is the **Intel** macOS image, not `macos-latest`.  The
+    # `macos-latest` label points at the Apple Silicon image, and the hosted
+    # fleet's arm64 macOS capacity is currently so constrained that a job
+    # waiting for one is cancelled after fifteen minutes with
+    #
+    #     The job was not acquired by Runner of type hosted even after
+    #     multiple attempts
+    #
+    # and the notice that "jobs targeting macOS arm64 runners may experience
+    # longer queue times".  The Intel image is a separate, healthy pool, and
+    # the suite is architecture-independent: the architecture-specific parts
+    # of the macOS build live in `build/scripts/build_macos.py`, which needs a
+    # signing identity and therefore a macOS host of its own.
+    name: Python 3.12 (macos-26-intel)
+    runs-on: macos-26-intel
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
