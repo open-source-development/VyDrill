@@ -346,7 +346,7 @@ class JobService:
             return
 
         if failed == 0:
-            # Architecture §4.1: DOWNLOADING may only reach COMPLETED via
+            # architecture §4.1: DOWNLOADING may only reach COMPLETED via
             # VERIFYING, so the parent walks the same path as a single item.
             self._set_state(job, JobState.VERIFYING)
             self._set_state(job, JobState.COMPLETED)

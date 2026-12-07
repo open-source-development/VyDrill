@@ -1,7 +1,8 @@
-"""Tests for the sidecar IPC protocol (architecture §9.3, §15)."""
+"""Tests for the sidecar IPC protocol."""
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 
@@ -142,10 +143,8 @@ def test_the_standard_streams_are_reconfigured_as_utf8() -> None:
     for stream in (sys.stdin, sys.stdout):
         reconfigure = getattr(stream, "reconfigure", None)
         if reconfigure is not None:
-            try:
+            with contextlib.suppress(ValueError, OSError):
                 reconfigure(encoding=None, errors=None)
-            except (ValueError, OSError):
-                pass
 
 
 def test_request_from_dict_defaults() -> None:

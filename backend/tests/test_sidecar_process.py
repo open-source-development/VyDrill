@@ -178,7 +178,7 @@ def test_sidecar_reports_a_validation_result_for_a_blocked_url(
 def test_sidecar_returns_a_typed_error_envelope_for_a_blocked_discovery(
     sidecar: SidecarProcess,
 ) -> None:
-    """A command that must fail returns the architecture's error envelope."""
+    """A command that must fail returns the error envelope defined in architecture §15.3."""
     response = sidecar.request("source.discover", {"url": "http://127.0.0.1/x"})
     assert response["ok"] is False
     error = response["error"]

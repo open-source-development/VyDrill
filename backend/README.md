@@ -63,7 +63,9 @@ A request whose `protocol_version` the engine does not speak is rejected with
 `PROTOCOL_INVALID`. The same allowlist and error mapping serve every
 transport, because `IpcServer.handle_message` is the single dispatch point.
 
-See `docs/ARCHITECTURE.md` for the full command list.
+The engine's own allowlist is the single source of truth — see
+`backend/vydrill_engine/ipc/server.py` for the full command list, and
+`backend/vydrill_engine/ipc/protocol.py` for the frame format.
 
 ## Data roots
 

@@ -1,8 +1,9 @@
 # The music studio
 
-This document says what the music studio does, the goals it serves, and what is still to come.  It is the companion to
-the original planning brief; that document is the wish, this one is
-the delivery.
+This document says what the music studio does and what is still to come.
+The studio is the delivery; the wish it answers was an open-source music
+player that combines playback, DJ-style audio control, source separation and
+music learning.
 
 The studio lives in the player screen of the YouTube application
 (`com.vydrill.youtube`).  The source is shared with the desktop
@@ -93,9 +94,9 @@ changing anything above it.
 
 ### The four families of sound
 
-the original plan asks for a neural separator such as Demucs.  Such a model is far
-too large to ship inside an APK, and the application has to work without a
-download, so the separation is built from the shape of the sound:
+The original plan called for a neural separator such as Demucs.  Such a
+model is far too large to ship inside an APK, and the application has to work
+without a download, so the separation is built from the shape of the sound:
 
 * the **bass** is what is left below 180 Hz,
 * the **vocals** are the middle of the stereo picture between 200 Hz and
@@ -127,13 +128,13 @@ recording.
 * The analysis carried out by the engine, so that it can be carried out
   while the track plays instead of after it has been read.
 
-## The parts of the original plan that are not here
+## The parts of the plan that are not here
 
-* **Instrumental generation.** The document asks the player to make an
+* **Instrumental generation.** The plan asks the player to make an
   instrumental out of a song.  The separation here takes the song apart; it
   does not make a new recording out of the pieces.
-* **A queue and a playlist.** The document lists them among the parts of
-  the playback engine.  They belong to the full application, and the
+* **A queue and a playlist.** The plan lists them among the parts of the
+  playback engine.  They belong to the full application, and the
   YouTube player was asked to carry four screens only — the player, the
   settings, the diagnostics and the terms — so the queue and the playlist
   are not part of it.  The loop of the deck covers the repeating of a part
