@@ -27,6 +27,31 @@ from types import ModuleType
 
 import pytest
 
+
+def _as_posix(p: str) -> str:
+    """Normalise a filesystem path to POSIX separators for cross-platform assertions."""
+    return Path(p).as_posix()
+
+
+def _symlink_or_skip(link: Path, target: Path) -> None:
+    """Create a symlink, or skip the test when the platform refuses.
+
+    Windows only lets a process that is not elevated create a symlink when
+    the machine is in Developer Mode, so the test is skipped there rather
+    than failed — the layout it checks is a macOS one anyway.
+
+    Some Windows environments answer with a directory junction instead of a
+    real symlink.  A junction is followed by the file system but is not
+    reported as a link, so the assertions that describe the link itself
+    would not hold, and the test is skipped as well.
+    """
+    try:
+        link.symlink_to(target)
+    except (OSError, NotImplementedError) as error:
+        pytest.skip(f"symlinks are not available on this machine: {error}")
+    if not link.is_symlink():
+        pytest.skip("this platform creates junctions rather than symlinks")
+
 REPO_ROOT = Path(__file__).resolve().parents[4]
 SCRIPTS = REPO_ROOT / "build" / "scripts"
 
@@ -345,7 +370,7 @@ def test_the_prune_removes_the_cross_linked_symlink(macos: ModuleType, tmp_path:
     lib = resources / "lib"
     lib.mkdir()
     (lib / "WebView2Loader.dll").write_bytes(_windows_dll())
-    (frameworks / "lib").symlink_to(lib)
+    _symlink_or_skip(frameworks / "lib", lib)
 
     macos._prune_windows_only_webview_libs(app)
 
@@ -378,7 +403,7 @@ def test_the_prune_handles_the_whole_folder_cross_link(
     js.mkdir()
     (js / "api.js").write_text("// polyfill", encoding="utf-8")
 
-    (frameworks / "webview").symlink_to(resources)
+    _symlink_or_skip(frameworks / "webview", resources)
 
     macos._prune_windows_only_webview_libs(app)
 
@@ -564,7 +589,7 @@ def test_every_nested_binary_is_signed(
     """The binaries outside ``Contents/MacOS`` are signed as well."""
     calls = _sign_calls(macos, monkeypatch, tmp_path)
 
-    signed = {call[-1] for call in calls if call[0] == "codesign"}
+    signed = {_as_posix(call[-1]) for call in calls if call[0] == "codesign"}
     assert any(path.endswith("jsruntime/qjs") for path in signed)
     assert any(path.endswith("Resources/ffmpeg") for path in signed)
     assert any(path.endswith("MacOS/vydrill") for path in signed)
@@ -611,7 +636,7 @@ def test_a_universal_binary_is_signed(
 
     macos._sign_app(app, "Developer ID Application: Test (TEAM)", entitlements)
 
-    signed = {call[-1] for call in calls if call[0] == "codesign"}
+    signed = {_as_posix(call[-1]) for call in calls if call[0] == "codesign"}
     assert any(path.endswith("Resources/universal.dylib") for path in signed)
 
 

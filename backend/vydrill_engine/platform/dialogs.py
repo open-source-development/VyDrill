@@ -99,7 +99,7 @@ def reveal_in_folder(path: str) -> bool:
 
     try:
         if sys.platform == "darwin":
-            command = ["open"] if selected is None else ["open", "-R", selected]
+            command = ["open", str(folder)] if selected is None else ["open", "-R", selected]
             subprocess.Popen(
                 command,
                 stdout=subprocess.DEVNULL,

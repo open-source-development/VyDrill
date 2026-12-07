@@ -22,9 +22,11 @@ binary is rejected instead of being packaged and signed.
 from __future__ import annotations
 
 import argparse
+import struct
 import subprocess
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 __all__ = [
     "assert_platform_purity",
@@ -60,8 +62,202 @@ _BINARY_SUFFIXES = frozenset(
 )
 
 
+#: The ELF magic number.
+_ELF_MAGIC = b"\x7fELF"
+
+#: Mach-O header magics, mapped to the byte order of the header.
+_MACHO_MAGICS = {
+    b"\xcf\xfa\xed\xfe": ("<", 64),  # MH_MAGIC_64 (little endian, 64-bit)
+    b"\xce\xfa\xed\xfe": ("<", 32),  # MH_MAGIC (little endian, 32-bit)
+    b"\xfe\xed\xfa\xcf": (">", 64),  # MH_MAGIC_64 (big endian, 64-bit)
+    b"\xfe\xed\xfa\xce": (">", 32),  # MH_MAGIC (big endian, 32-bit)
+}
+
+#: The magic numbers of a *universal* binary, mapped to the byte order of
+#: the header and the size of one ``fat_arch`` entry.
+_MACHO_FAT_MAGICS = {
+    b"\xca\xfe\xba\xbe": (">", 20),  # FAT_MAGIC
+    b"\xbe\xba\xfe\xca": ("<", 20),  # FAT_CIGAM
+    b"\xca\xfe\xba\xbf": (">", 32),  # FAT_MAGIC_64
+    b"\xbf\xba\xfe\xca": ("<", 32),  # FAT_CIGAM_64
+}
+
+#: The CPU types the audit knows.
+_MACHO_CPU_TYPES = {
+    0x01000007: "x86_64",
+    0x0100000C: "arm64",
+    7: "i386",
+}
+
+#: The PE machine types the audit knows.
+_PE_MACHINES = {
+    0x014C: "i386",
+    0x8664: "x86_64",
+    0xAA64: "arm64",
+}
+
+#: The ELF machine types the audit knows.
+_ELF_MACHINES = {
+    3: "i386",
+    62: "x86_64",
+    183: "arm64",
+}
+
+#: The first four bytes of every native binary format the audit knows.
+#: Used by the pre-filter to recognise extension-less executables
+#: (e.g. ``Contents/MacOS/vydrill``) on every platform.
+_BINARY_MAGICS = frozenset(
+    {
+        b"MZ",           # PE (DOS stub)
+        b"\x7fELF",      # ELF
+        b"\xcf\xfa\xed\xfe",  # MH_MAGIC_64
+        b"\xce\xfa\xed\xfe",  # MH_MAGIC
+        b"\xfe\xed\xfa\xcf",  # MH_MAGIC_64 (big endian)
+        b"\xfe\xed\xfa\xce",  # MH_MAGIC (big endian)
+        b"\xca\xfe\xba\xbe",  # FAT_MAGIC
+        b"\xbe\xba\xfe\xca",  # FAT_CIGAM
+        b"\xca\xfe\xba\xbf",  # FAT_MAGIC_64
+        b"\xbf\xba\xfe\xca",  # FAT_CIGAM_64
+    }
+)
+
+
+class _BinaryHeader(NamedTuple):
+    """What the first bytes of a binary say about it."""
+
+    #: ``"pe"``, ``"elf"``, ``"macho"`` or ``""`` when the file is not a
+    #: binary format the audit knows.
+    kind: str
+    #: 32 or 64, or 0 when the file carries no such information.
+    bits: int
+    #: The architecture the file was built for (``x86_64``, ``arm64``, …).
+    arch: str
+    #: The architectures a universal binary carries.
+    architectures: frozenset[str]
+
+
+def _read_header(path: Path | str) -> _BinaryHeader:
+    """Read the format, width and architecture out of a binary's header.
+
+    The header is read directly instead of shelling out to ``file``, because
+    ``file`` is a POSIX utility that is not installed on a Windows build
+    machine — and a build gate that cannot recognise a foreign binary is
+    worse than no gate at all: it passes defective bundles silently.
+    """
+    try:
+        with Path(path).open("rb") as handle:
+            head = handle.read(64)
+    except OSError:
+        return _BinaryHeader("", 0, "", frozenset())
+
+    if len(head) < 4:
+        return _BinaryHeader("", 0, "", frozenset())
+
+    magic = head[:4]
+
+    if magic == _ELF_MAGIC:
+        if len(head) < 20:
+            return _BinaryHeader("", 0, "", frozenset())
+        # EI_CLASS: 1 is 32-bit, 2 is 64-bit.
+        bits = 64 if head[4] == 2 else 32
+        machine = struct.unpack_from("<H", head, 18)[0]
+        return _BinaryHeader("elf", bits, _ELF_MACHINES.get(machine, ""), frozenset())
+
+    if magic[:2] == b"MZ":
+        return _read_pe_header(path, head)
+
+    thin = _MACHO_MAGICS.get(magic)
+    if thin is not None:
+        endian, bits = thin
+        if len(head) < 8:
+            return _BinaryHeader("", 0, "", frozenset())
+        cpu = struct.unpack_from(f"{endian}I", head, 4)[0]
+        arch = _MACHO_CPU_TYPES.get(cpu, "")
+        return _BinaryHeader("macho", bits, arch, frozenset({arch} if arch else ()))
+
+    fat = _MACHO_FAT_MAGICS.get(magic)
+    if fat is not None:
+        return _read_fat_macho_header(path, head)
+
+    return _BinaryHeader("", 0, "", frozenset())
+
+
+def _read_pe_header(path: Path | str, head: bytes) -> _BinaryHeader:
+    """Read a PE file's header — the width lives in the optional header."""
+    if len(head) < 0x40:
+        return _BinaryHeader("", 0, "", frozenset())
+    try:
+        with Path(path).open("rb") as handle:
+            handle.seek(0x3C)
+            raw = handle.read(4)
+            if len(raw) < 4:
+                return _BinaryHeader("", 0, "", frozenset())
+            offset = struct.unpack("<I", raw)[0]
+            if not 0 < offset < 0x1000:
+                return _BinaryHeader("", 0, "", frozenset())
+            handle.seek(offset)
+            signature = handle.read(4)
+            if signature != b"PE\0\0":
+                return _BinaryHeader("", 0, "", frozenset())
+            coff = handle.read(20)
+            if len(coff) < 20:
+                return _BinaryHeader("", 0, "", frozenset())
+            machine = struct.unpack_from("<H", coff, 0)[0]
+            optional_size = struct.unpack_from("<H", coff, 16)[0]
+            optional = handle.read(2)
+            if len(optional) < 2:
+                return _BinaryHeader("pe", 0, _PE_MACHINES.get(machine, ""), frozenset())
+            # 0x10B is PE32, 0x20B is PE32+ (the 64-bit variant).
+            magic = struct.unpack("<H", optional)[0]
+            bits = 64 if magic == 0x20B else 32
+            if optional_size == 0:
+                # An object file carries no optional header; the width is
+                # then implied by the machine type.
+                bits = 64 if machine == 0xAA64 else 32
+    except OSError:
+        return _BinaryHeader("", 0, "", frozenset())
+
+    arch = _PE_MACHINES.get(machine, "")
+    return _BinaryHeader("pe", bits, arch, frozenset({arch} if arch else ()))
+
+
+def _read_fat_macho_header(path: Path | str, head: bytes) -> _BinaryHeader:
+    """Read the architectures a universal (fat) Mach-O binary carries."""
+    fat = _MACHO_FAT_MAGICS.get(head[:4])
+    if fat is None or len(head) < 8:
+        return _BinaryHeader("", 0, "", frozenset())
+    endian, entry_size = fat
+    count = struct.unpack_from(f"{endian}I", head, 4)[0]
+    if count > 32:
+        return _BinaryHeader("", 0, "", frozenset())
+    try:
+        with Path(path).open("rb") as handle:
+            handle.seek(8)
+            found: set[str] = set()
+            for _ in range(count):
+                entry = handle.read(entry_size)
+                if len(entry) < 4:
+                    break
+                cpu = struct.unpack_from(f"{endian}i", entry, 0)[0]
+                arch = _MACHO_CPU_TYPES.get(cpu)
+                if arch:
+                    found.add(arch)
+    except OSError:
+        return _BinaryHeader("", 0, "", frozenset())
+    if not found:
+        return _BinaryHeader("", 0, "", frozenset())
+    return _BinaryHeader("macho", 64, "", frozenset(found))
+
+
 def describe(path: Path | str) -> str:
-    """Return the ``file(1)`` description of *path* (empty when unknown)."""
+    """Return a human-readable description of *path*.
+
+    ``file(1)`` is used when it is installed, because its wording is the one
+    a reader expects.  When it is not — the normal case on a Windows build
+    machine — the description is derived from the header instead.  The
+    *decision* never depends on this function: the audit reads the headers
+    itself, so a missing ``file`` cannot make it pass a defective bundle.
+    """
     try:
         result = subprocess.run(
             ["file", "-b", str(path)],
@@ -69,13 +265,78 @@ def describe(path: Path | str) -> str:
             text=True,
             check=False,
         )
+        if result.returncode == 0 and result.stdout.strip():
+            return result.stdout.strip()
     except (OSError, subprocess.SubprocessError):
+        pass
+    return _describe_header(_read_header(path))
+
+
+def _describe_header(header: _BinaryHeader) -> str:
+    """Describe a binary from its header, in ``file``'s wording."""
+    if not header.kind:
         return ""
-    return result.stdout.strip()
+    if header.kind == "pe":
+        flavour = "PE32+" if header.bits == 64 else "PE32"
+        arch = header.arch or "unknown"
+        return f"{flavour} executable ({arch})"
+    if header.kind == "elf":
+        arch = header.arch or "unknown"
+        return f"ELF {header.bits}-bit LSB shared object, {arch}"
+    if header.architectures:
+        names = ", ".join(sorted(header.architectures))
+        return f"Mach-O universal binary with {len(header.architectures)} architectures: [{names}]"
+    arch = header.arch or "unknown"
+    return f"Mach-O {header.bits}-bit {arch} executable"
+
+
+def is_pe_binary(path: Path | str) -> bool:
+    """True when *path* is a Windows PE (``.dll`` / ``.exe``) file."""
+    return _read_header(path).kind == "pe"
+
+
+def is_elf_binary(path: Path | str) -> bool:
+    """True when *path* is an ELF file."""
+    return _read_header(path).kind == "elf"
+
+
+def is_macho_binary(path: Path | str) -> bool:
+    """True when *path* is a Mach-O file (the macOS executable format)."""
+    return _read_header(path).kind == "macho"
+
+
+def macho_architectures(path: Path | str) -> set[str]:
+    """Return the CPU architectures a Mach-O file carries.
+
+    A thin binary carries exactly one; a universal binary carries several
+    and is loadable on every one of them, so it is never a defect.
+    """
+    header = _read_header(path)
+    if header.kind != "macho":
+        return set()
+    return set(header.architectures)
+
+
+def is_64bit_binary(path: Path | str) -> bool:
+    """True when *path* is a 64-bit PE, ELF or Mach-O binary."""
+    return _read_header(path).bits == 64
 
 
 def _is_binary_candidate(path: Path) -> bool:
-    """Cheap pre-filter: could this file hold a native binary at all?"""
+    """Cheap pre-filter: could this file hold a native binary at all?
+
+    The filter only uses the *name* of the file and, for the rare
+    extension-less file, its first four bytes — so it is cheap and cannot
+    depend on an external utility.  A bundle holds thousands of Python
+    modules; reading the header of every one of them would be needlessly
+    slow.
+
+    The executable-bit heuristic is deliberately **not** used: Windows has
+    no such bit, and a macOS bundle's main executable
+    (``Contents/MacOS/vydrill``) carries no suffix either.  A gate that
+    only sees the files of the host it runs on would miss exactly the
+    binaries it is meant to catch.
+    """
     name = path.name
     if not name:
         return False
@@ -85,64 +346,15 @@ def _is_binary_candidate(path: Path) -> bool:
     # Versioned shared objects: ``libfoo.so.1.2.3``
     if ".so" in name.lower():
         return True
-    # An extension-less file that carries the executable bit may be an ELF.
-    if not suffix and path.is_file():
-        try:
-            if path.stat().st_mode & 0o111:
-                return True
-        except OSError:  # pragma: no cover - defensive
-            return False
-    return False
-
-
-def is_pe_binary(path: Path | str) -> bool:
-    """True when *path* is a Windows PE (``.dll`` / ``.exe``) file."""
-    return "PE32" in describe(path)
-
-
-def is_elf_binary(path: Path | str) -> bool:
-    """True when *path* is an ELF file."""
-    return "ELF" in describe(path)
-
-
-def is_macho_binary(path: Path | str) -> bool:
-    """True when *path* is a Mach-O file (the macOS executable format)."""
-    return "Mach-O" in describe(path)
-
-
-def macho_architectures(path: Path | str) -> set[str]:
-    """Return the CPU architectures a Mach-O file carries.
-
-    A thin binary carries exactly one; a universal binary carries several
-    and is loadable on every one of them, so it is never a defect.
-    """
-    desc = describe(path)
-    if "Mach-O" not in desc:
-        return set()
-
-    found: set[str] = set()
-    if "universal binary" in desc:
-        # ``Mach-O universal binary with 2 architectures: [x86_64:…] [arm64:…]``
-        for name in ("x86_64", "arm64", "i386"):
-            if f"[{name}:" in desc:
-                found.add(name)
-        return found
-
-    for name in ("x86_64", "arm64", "i386"):
-        if name in desc:
-            found.add(name)
-    return found
-
-
-def is_64bit_binary(path: Path | str) -> bool:
-    """True when *path* is a 64-bit PE or ELF binary.
-
-    ``file`` spells the ELF classes ``ELF 64-bit`` and ``ELF 32-bit`` on
-    modern binutils; older versions use ``ELF64``/``ELF32``.  Both spellings
-    are accepted so the check cannot silently under-count.
-    """
-    desc = describe(path)
-    return "PE32+" in desc or "ELF 64-bit" in desc or "ELF64" in desc
+    if suffix:
+        return False
+    # An extension-less file may still be a native binary.
+    try:
+        with path.open("rb") as handle:
+            head = handle.read(4)
+    except OSError:
+        return False
+    return head in _BINARY_MAGICS
 
 
 def _iter_binary_candidates(root: Path):
@@ -171,17 +383,17 @@ def find_foreign_platform_binaries(
 
     found: list[tuple[str, str]] = []
     for path in _iter_binary_candidates(root):
-        rel = str(path.relative_to(root))
+        rel = path.relative_to(root).as_posix()
         if rel in allow:
             continue
-        desc = describe(path)
-        foreign = False
+        header = _read_header(path)
+        desc = _describe_header(header)
         if platform == "linux":
-            foreign = "PE32" in desc or "Mach-O" in desc
+            foreign = header.kind in ("pe", "macho")
         elif platform == "windows":
-            foreign = "ELF" in desc or "Mach-O" in desc
+            foreign = header.kind in ("elf", "macho")
         else:  # macos
-            foreign = "PE32" in desc or "ELF" in desc
+            foreign = header.kind in ("pe", "elf")
         if foreign:
             found.append((rel, desc))
     return found
@@ -208,20 +420,21 @@ def find_foreign_architecture_binaries(
 
     found: list[tuple[str, str]] = []
     for path in _iter_binary_candidates(root):
-        rel = str(path.relative_to(root))
+        rel = path.relative_to(root).as_posix()
         if rel in allow:
             continue
-        desc = describe(path)
+        header = _read_header(path)
+        desc = _describe_header(header)
 
         if arch == "i386":
-            if "PE32+" in desc or "ELF 64-bit" in desc or "ELF64" in desc:
+            if header.kind in ("pe", "elf") and header.bits == 64:
                 found.append((rel, desc))
             continue
 
-        if "Mach-O" not in desc:
+        if header.kind != "macho":
             continue
 
-        architectures = macho_architectures(path)
+        architectures = set(header.architectures)
         if not architectures:
             continue
         wanted = "x86_64" if arch in ("amd64", "x86_64") else "arm64"

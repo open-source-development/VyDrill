@@ -25,9 +25,12 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
+
+from vydrill_engine.platform.file_privacy import restrict_to_owner
 
 #: Name of the lock file inside the data root.
 LOCK_NAME = "vydrill.lock"
@@ -101,14 +104,68 @@ class InstanceLock:
         )
 
 
+def _process_is_alive_windows(pid: int) -> bool:
+    """Whether a Windows process id still refers to a running process.
+
+    Windows has no ``kill(pid, 0)``.  The signal number zero is
+    ``CTRL_C_EVENT``, so ``os.kill(pid, 0)`` would deliver an interrupt to
+    the process — and for a process without a console it fails with
+    ``ERROR_INVALID_ACCESS`` instead, which says nothing about whether the
+    process is running.  Neither answer may be used here.
+
+    The process is opened for synchronisation instead, and the wait is given
+    a zero timeout: the call returns immediately with ``WAIT_TIMEOUT`` while
+    the process is still running, and with ``WAIT_OBJECT_0`` once it has
+    exited.
+    """
+    if sys.platform != "win32":
+        return False
+
+    import ctypes
+
+    # SYNCHRONIZE lets the thread wait on the process handle.
+    synchronize = 0x00100000
+    # PROCESS_QUERY_LIMITED_INFORMATION is enough to ask about a process
+    # owned by another user without asking for full access.
+    process_query_limited_information = 0x1000
+    wait_timeout = 0x00000102
+    wait_failed = 0xFFFFFFFF
+    error_access_denied = 5
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = kernel32.OpenProcess(
+        synchronize | process_query_limited_information, False, pid
+    )
+    if not handle:
+        # ERROR_ACCESS_DENIED means the process exists but belongs to
+        # another user; anything else means there is no such process, or
+        # the handle could not be opened.
+        return ctypes.get_last_error() == error_access_denied
+
+    try:
+        result = kernel32.WaitForSingleObject(handle, 0)
+    finally:
+        kernel32.CloseHandle(handle)
+
+    # WAIT_TIMEOUT means the process is still running.  WAIT_FAILED means the
+    # state could not be read, and refusing to steal the lock is the safer
+    # mistake there: the worst case is that the user is asked to close a
+    # window that is already gone.
+    return result in (wait_timeout, wait_failed)
+
+
 def _process_is_alive(pid: int) -> bool:
     """Whether a process id still refers to a running process.
 
     ``os.kill`` with signal 0 does not deliver anything; it only performs the
-    permission and existence checks, so it is the cheapest way to ask.
+    permission and existence checks, so it is the cheapest way to ask.  That
+    is true on POSIX only — on Windows the call has entirely different
+    semantics, so a platform-specific check is used there instead.
     """
     if pid <= 0:
         return False
+    if sys.platform == "win32":
+        return _process_is_alive_windows(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -135,6 +192,9 @@ def _write_lock(path: Path, payload: dict[str, object]) -> None:
         fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(json.dumps(payload))
+        # The mode above only says anything on POSIX; on Windows the access
+        # control list is what keeps the file private.
+        restrict_to_owner(temporary)
         temporary.replace(path)
     except OSError:
         with contextlib.suppress(OSError):
@@ -252,6 +312,9 @@ def acquire(data_root: Path, *, no_window: bool = False) -> InstanceLock:
         else:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 handle.write(payload)
+            # The mode given to ``os.open`` is ignored on Windows, so the
+            # access control list is what keeps the token private there.
+            restrict_to_owner(path)
             return InstanceLock(path=path, held=True, no_window=no_window)
 
     # Two attempts were not enough — another process is racing us. Report the

@@ -118,6 +118,29 @@ STREAM_MEDIA_EXTENSIONS = frozenset(
     }
 )
 
+#: MIME types for the frontend's static assets.  The system ``mimetypes``
+#: module is not trusted here because Windows' registry maps ``.js`` to
+#: ``text/plain`` in some configurations, which would cause a browser to
+#: refuse execution of a ``<script type="module">`` (strict MIME checking).
+_STATIC_ASSET_MIME_TYPES = {
+    ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".html": "text/html; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".ico": "image/x-icon",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+    ".map": "application/json; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+    ".webmanifest": "application/manifest+json; charset=utf-8",
+}
+
 #: The modern Vite bundle targets Chromium 111 and newer.
 #:
 #: Android's WebView is updated independently of the operating system, so
@@ -608,7 +631,9 @@ def _make_handler(bridge: BridgeServer) -> type[BaseHTTPRequestHandler]:
                 )
                 return
 
-            content_type, _ = mimetypes.guess_type(candidate.name)
+            content_type = _STATIC_ASSET_MIME_TYPES.get(
+                candidate.suffix.lower(), mimetypes.guess_type(candidate.name)[0]
+            )
             body = candidate.read_bytes()
             self.send_response(HTTPStatus.OK)
             self.send_header(

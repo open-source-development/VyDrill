@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 from vydrill_desktop import APP_NAME, __version__
@@ -49,7 +51,8 @@ def test_the_application_icon_ships_with_the_package() -> None:
     icon = resolve_icon()
     assert icon is not None, "the window icon must be part of the package"
     assert icon.is_file()
-    assert icon.suffix == ".png"
+    expected_suffix = ".ico" if sys.platform == "win32" else ".png"
+    assert icon.suffix == expected_suffix
 
 
 def test_the_icon_is_handed_to_the_run_and_not_to_the_window(monkeypatch) -> None:

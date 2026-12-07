@@ -153,10 +153,10 @@ def _host_python_arch() -> str:
     """Return the host Python architecture in the build's naming (amd64/arm64)."""
     import platform
 
-    machine = platform.machine()
-    if machine == "x86_64":
+    machine = platform.machine().lower()
+    if machine in ("x86_64", "amd64", "x64"):
         return "amd64"
-    if machine == "arm64":
+    if machine in ("arm64", "aarch64"):
         return "arm64"
     raise SystemExit(
         f"error: unknown host CPU architecture {machine!r}; "

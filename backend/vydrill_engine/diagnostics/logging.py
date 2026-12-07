@@ -7,7 +7,6 @@ parameters are redacted before anything is written to disk.
 
 from __future__ import annotations
 
-import contextlib
 import json
 import logging
 import logging.handlers
@@ -17,6 +16,8 @@ import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from vydrill_engine.platform.file_privacy import restrict_to_owner
 
 LOGGER_NAME = "vydrill"
 MAX_LOG_BYTES = 2 * 1024 * 1024
@@ -171,6 +172,8 @@ def export_diagnostic_bundle(
                         continue
                     archive.writestr(f"logs/{log_file.name}", content)
 
-    with contextlib.suppress(OSError):
-        target.chmod(0o600)
+    # The archive holds the paths of everything the user has downloaded, so
+    # it belongs to its owner alone: a permission mode on POSIX, an access
+    # control list on Windows.
+    restrict_to_owner(target)
     return target

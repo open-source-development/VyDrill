@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 
 from vydrill_desktop.single_instance import InstanceLock, acquire
+from vydrill_engine.platform.file_privacy import dacl_sddl
 
 
 def test_the_first_launch_takes_the_lock(tmp_path: Path) -> None:
@@ -76,7 +78,20 @@ def test_the_lock_file_is_not_world_readable(tmp_path: Path) -> None:
     lock = acquire(tmp_path)
     lock.publish_bridge(4242, "the-token")
 
-    mode = (tmp_path / "vydrill.lock").stat().st_mode
+    path = tmp_path / "vydrill.lock"
+    if sys.platform == "win32":
+        # Windows has no permission bits: the file mode says nothing, and
+        # the access control list is what keeps the file private.
+        sddl = dacl_sddl(path)
+        assert sddl is not None, "the access control list could not be read"
+        assert "FA" in sddl, f"the owner must keep full access: {sddl}"
+        for everyone in ("WD", "BU", "AU"):
+            assert f";;;{everyone})" not in sddl, (
+                f"the file is shared with everybody: {sddl}"
+            )
+        return
+
+    mode = path.stat().st_mode
     assert mode & 0o077 == 0, "the lock file must not be readable by other users"
 
 

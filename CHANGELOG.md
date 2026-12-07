@@ -20,8 +20,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `VYDRILL_CERT_PASS`. The new passwords are stored outside the repository.
   The GPG release key was not rotated: its private half never left the
   release machine.
+- **The single-instance lock is private on Windows as well.** The lock file
+  carries the token that authorises the local command API. The `0o600` mode
+  it is created with says nothing on Windows — there are no permission bits
+  there — so the file used to inherit whatever access control list its
+  folder carried. The list is now replaced with one that names only the
+  current user, the local system account and the administrators. The owner
+  keeps full access either way. The diagnostic archive, which holds the paths
+  of everything the user has downloaded, is protected the same way.
+- **The single-instance guard no longer mistakes a live process for a dead
+  one on Windows.** The liveness check used `os.kill(pid, 0)`, which is a
+  harmless existence probe on POSIX. On Windows the signal number zero is
+  `CTRL_C_EVENT`: the call delivered an interrupt to a console process, and
+  failed with `ERROR_INVALID_ACCESS` for a process without one — which the
+  guard read as "the other instance is gone". A second copy could therefore
+  take the lock and open a second window over the first. The check now opens
+  the process for synchronisation and asks Windows directly.
 
 ### Added
+
+- **`vydrill_engine.platform.file_privacy`** — the helper that keeps the files
+  which carry a secret away from the other users of the machine: a permission
+  mode on POSIX, an access control list on Windows. The diagnostic archive is
+  protected with it as well as the lock file.
 
 - **`.github/actions/provision-ffmpeg`** — a composite action that installs
   FFmpeg and FFprobe on a runner with the package manager of its operating
@@ -51,15 +72,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that waits for a runner can be cancelled by the platform before it is ever
   scheduled. The leg now runs as a single job — plus a nightly schedule —
   so that a starved runner can never turn the main matrix red.
+- **The macOS job runs on the Intel image.** `macos-latest` points at the
+  Apple Silicon image, and the hosted arm64 macOS capacity is currently so
+  constrained that a job waiting for one is cancelled after fifteen minutes
+  with *"The job was not acquired by Runner of type hosted even after
+  multiple attempts"*. The leg now runs on `macos-26-intel`, which is a
+  separate, healthy pool. The test suite is architecture-independent; the
+  architecture-specific parts of the macOS build live in
+  `build/scripts/build_macos.py`.
+- **The workflow actions run on Node.js 24.** The pinned v4 and v5 majors run
+  on Node.js 20, which the hosted runners no longer support; they are forced
+  onto Node.js 24 and report a deprecation warning on every run. The v6
+  majors of the same actions run on Node.js 24 natively.
 - The PEP 639 licence metadata (`LicenseRef-Proprietary` plus the bundled
   `LICENSE` file) replaces the deprecated `license = { text = … }` table.
 
 ### Fixed
 
+- **The bundle purity audit no longer depends on the `file` command.** The
+  audit asked `file(1)` what every binary in the bundle was, and `file` is
+  not installed on a Windows build host. Every binary therefore came back
+  undescribed, the gate had nothing to check, and a bundle carrying foreign
+  binaries passed. The audit now reads the PE, ELF and Mach-O headers itself
+  and decides from those, so the gate means the same thing on every host.
+  The paths it reports use POSIX separators, so a message reads the same
+  everywhere.
+- **The bridge serves JavaScript with a usable content type.** The type of
+  a static asset was guessed from the platform's MIME registry, and on
+  Windows that registry maps `.js` to `text/plain`, which a browser refuses
+  to execute as a module. The bridge now carries its own table for the
+  assets the interface is built from.
+- **Opening a folder on macOS opens the folder.** The "reveal in folder"
+  helper passed no path at all to `open` when it was asked for a folder, so
+  Finder opened its home directory instead of the downloads.
 - The FFmpeg capability probe no longer depends on the host machine having
   FFprobe installed: the test that covers the Western-locale decode supplies
   both tools itself, so it can no longer fail for a reason that has nothing
   to do with the decoding.
+- **The JavaScript-runtime test doubles now run on Windows.** The doubles
+  were POSIX shell scripts written without a file extension, so a Windows
+  runner could neither start them nor find them on `PATH`, and ten tests
+  failed there for that reason alone. They are now written for the platform
+  they run on, and the engine's version probe reads the version they record.
+  The path assertions compare resolved paths, because the engine reports the
+  resolved executable.
+- **The tests that need a symlink say so when they cannot have one.** Two of
+  them describe a macOS bundle layout, and Windows only lets a process that
+  is not elevated create a symlink when the machine is in Developer Mode.
+  They now skip themselves with an explanation instead of failing.
+- **The application icon is looked for in the right format.** The window
+  asked for `icon.png` on every platform, but the Windows build needs the
+  `.ico` file; the icon was therefore missing from every Windows package.
+- **The host architecture is recognised under every name it goes by.** The
+  macOS build script accepted `x86_64` and `arm64` and nothing else, so it
+  refused to start on a host that reports `AMD64` or `aarch64` — which is
+  what Windows and Linux call the same two processors.
 
 ---
 
