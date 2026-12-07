@@ -153,6 +153,9 @@ if [ -z "$release_json" ]; then
 fi
 upload_url=$(printf '%s' "$release_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["upload_url"])')
 release_id=$(printf '%s' "$release_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+# The upload URL comes back as a template — `.../assets{?name,label}` — and
+# the template part is not part of the address.
+upload_url="${upload_url%%\{*}"
 echo "  release id ${release_id}"
 echo ""
 
@@ -168,11 +171,12 @@ for asset in "${ASSETS[@]}"; do
         continue
     fi
     size=$(stat -c%s "$asset")
+    encoded=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "$name")
     echo "  uploading ${name} (${size} bytes)"
     curl -fsS --retry 5 --retry-delay 5 --retry-connrefused \
         "${AUTH[@]}" \
         -H "Content-Type: application/octet-stream" \
-        -X POST "${upload_url}?name=${name}" \
+        -X POST "${upload_url}?name=${encoded}" \
         --data-binary "@${asset}" \
         -o /dev/null
     echo "    done"

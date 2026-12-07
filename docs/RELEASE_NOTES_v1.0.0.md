@@ -52,7 +52,7 @@ does not have to change with every release.
 
 The macOS `.app` and `.dmg` are built on a macOS host with a Developer ID
 Application certificate and are notarised before publication. They are not
-part of this release; see [`BUILD_MACOS_RUNBOOK.md`](../blob/main/BUILD_MACOS_RUNBOOK.md)
+part of this release; see [`BUILD_MACOS_RUNBOOK.md`](https://github.com/open-source-development/VyDrill/blob/main/BUILD_MACOS_RUNBOOK.md)
 for the procedure.
 
 ---
@@ -112,5 +112,5 @@ timestamp.
 ## Sources
 
 The full source is in this repository, under the VyDrill Educational Use
-Licence. See [`LICENSE`](../blob/main/LICENSE), [`README.md`](../blob/main/README.md)
-and [`docs/ARCHITECTURE.md`](../blob/main/docs/ARCHITECTURE.md).
+Licence. See [`LICENSE`](https://github.com/open-source-development/VyDrill/blob/main/LICENSE), [`README.md`](https://github.com/open-source-development/VyDrill/blob/main/README.md)
+and [`docs/ARCHITECTURE.md`](https://github.com/open-source-development/VyDrill/blob/main/docs/ARCHITECTURE.md).
