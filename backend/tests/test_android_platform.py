@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import io
 import json
-import stat
+import os
 import sys
 import threading
 import urllib.error
@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from typing import ClassVar
 
 import pytest
+from _support import fake_executable, install_probe_stub
 
 from vydrill_engine.application.job_service import JobService
 from vydrill_engine.domain.models import JobConfig, MediaInfo
@@ -20,15 +21,15 @@ from vydrill_engine.platform import android, binaries, dialogs, js_runtime, path
 from vydrill_engine.streaming.stream_service import StreamService
 
 
-def _executable(path: Path, version: str) -> Path:
-    """Create a small executable that reports a version."""
-    path.write_text(
-        "#!/bin/sh\n"
-        f"echo '{version}'\n",
-        encoding="utf-8",
-    )
-    path.chmod(path.stat().st_mode | stat.S_IEXEC)
-    return path
+@pytest.fixture(autouse=True)
+def _probe_the_test_doubles(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let the engine's version probe read what a test double recorded.
+
+    The packaged QuickJS keeps the file name the Android build gives it, so
+    a Windows runner cannot start the double; the probe reads the version it
+    recorded instead.
+    """
+    install_probe_stub(monkeypatch)
 
 
 @pytest.fixture(autouse=True)
@@ -67,9 +68,7 @@ def test_android_binaries_are_found_in_the_private_bin_folder(
     app_path = tmp_path / "app"
     binary_dir = app_path / ".bin"
     binary_dir.mkdir(parents=True)
-    ffmpeg = binary_dir / "ffmpeg"
-    ffmpeg.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    ffmpeg.chmod(ffmpeg.stat().st_mode | stat.S_IEXEC)
+    ffmpeg = fake_executable(binary_dir / "ffmpeg", "ffmpeg version 8.0.1")
     monkeypatch.setenv("P4A_BOOTSTRAP", "webview")
     monkeypatch.setenv("ANDROID_APP_PATH", str(app_path))
 
@@ -80,6 +79,9 @@ def test_android_binaries_are_found_in_the_private_bin_folder(
     assert status.path == str(ffmpeg.resolve())
 
 
+@pytest.mark.skipif(
+    os.name == "nt", reason="Symlinks require elevated privileges on Windows"
+)
 def test_android_binaries_keep_their_invocation_symlink(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -95,8 +97,7 @@ def test_android_binaries_keep_their_invocation_symlink(
     binary_dir.mkdir(parents=True)
     native = tmp_path / "lib" / "x86_64" / "libffmpegbin.so"
     native.parent.mkdir(parents=True)
-    native.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    native.chmod(native.stat().st_mode | stat.S_IEXEC)
+    fake_executable(native, "ffmpeg version 8.0.1")
     ffmpeg = binary_dir / "ffmpeg"
     ffmpeg.symlink_to(native)
     monkeypatch.setenv("P4A_BOOTSTRAP", "webview")
@@ -117,8 +118,8 @@ def test_android_binaries_use_the_exact_packaged_paths(
     """The activity exports ABI-correct executables for the shared engine."""
     native_dir = tmp_path / "lib" / "x86_64"
     native_dir.mkdir(parents=True)
-    ffmpeg = _executable(native_dir / "libffmpegbin.so", "ffmpeg version 8.0.1")
-    ffprobe = _executable(native_dir / "libffprobebin.so", "ffprobe version 8.0.1")
+    ffmpeg = fake_executable(native_dir / "libffmpegbin.so", "ffmpeg version 8.0.1")
+    ffprobe = fake_executable(native_dir / "libffprobebin.so", "ffprobe version 8.0.1")
     monkeypatch.setenv("P4A_BOOTSTRAP", "webview")
     monkeypatch.setenv(android.NATIVE_LIBRARY_DIR_ENV, str(native_dir))
     monkeypatch.setenv(android.FFMPEG_PATH_ENV, str(ffmpeg))
@@ -136,7 +137,7 @@ def test_android_binaries_fall_back_to_the_native_library_directory(
     """The native-library directory is enough to find the packaged tools."""
     native_dir = tmp_path / "lib" / "arm64-v8a"
     native_dir.mkdir(parents=True)
-    ffmpeg = _executable(native_dir / "libffmpegbin.so", "ffmpeg version 8.0.1")
+    ffmpeg = fake_executable(native_dir / "libffmpegbin.so", "ffmpeg version 8.0.1")
     monkeypatch.setenv("P4A_BOOTSTRAP", "webview")
     monkeypatch.setenv(android.NATIVE_LIBRARY_DIR_ENV, str(native_dir))
 
@@ -151,7 +152,7 @@ def test_packaged_android_quickjs_is_detected_from_its_exact_path(
     """QuickJS is a shared library with an executable entry point in the APK."""
     native_dir = tmp_path / "lib" / "x86_64"
     native_dir.mkdir(parents=True)
-    quickjs = _executable(
+    quickjs = fake_executable(
         native_dir / "libquickjsbin.so",
         "quickjs-ng 0.18.0",
     )

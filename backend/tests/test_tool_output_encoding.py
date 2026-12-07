@@ -211,7 +211,8 @@ def test_the_encoding_helper_is_utf8() -> None:
 #:     The decode error surfaced (the POSIX shape).
 #: ``EMPTY``
 #:     The reader thread died and the captured output came back empty (the
-#:     Windows shape).
+#:     Windows shape).  Windows reports that as ``None`` rather than as an
+#:     empty string, so both spellings count as empty.
 #: ``DECODED``
 #:     The pipe was decoded with something other than cp1252 — the premise
 #:     of this module no longer holds.
@@ -237,7 +238,7 @@ try:
 except UnicodeDecodeError:
     print("RAISED")
 else:
-    print("EMPTY" if result.stdout == "" else "DECODED")
+    print("EMPTY" if not result.stdout else "DECODED")
 """
 
 
