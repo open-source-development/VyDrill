@@ -80,6 +80,7 @@ describe("the bridge harness", () => {
   it("tells a machine's refusal apart from a product's fault", () => {
     // The machine could not reach the source.
     expect(isEnvironmentFailure("SOURCE_CHALLENGE_FAILED")).toBe(true);
+    expect(isEnvironmentFailure("SOURCE_ACCESS_RESTRICTED")).toBe(true);
     expect(isEnvironmentFailure("SOURCE_RATE_LIMITED")).toBe(true);
     expect(isEnvironmentFailure("SOURCE_UNAVAILABLE")).toBe(true);
     expect(isEnvironmentFailure("NETWORK_ERROR")).toBe(true);

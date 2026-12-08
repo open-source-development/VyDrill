@@ -40,6 +40,32 @@ from ..domain.models import (
 #: nowhere in the message.
 _STORYBOARD_EXTENSIONS = frozenset({"mhtml", "sb", "storyboard"})
 
+#: The wording a source uses when it asks the client to prove that it is a
+#: person rather than a program.
+#:
+#: YouTube answers a machine with one of several sentences. The best known is
+#: "Sign in to confirm you're not a bot", but the same check is also phrased
+#: as "Sign in to confirm you're human. This helps protect our community from
+#: bots." Every one of those sentences is a *challenge*: the source is asking
+#: for a browser to be driven, not refusing access to the media. Reporting
+#: one of them as an access restriction would both misdescribe the failure
+#: and hide the fact that a JavaScript runtime may still answer it.
+_BOT_CHALLENGE_MARKERS = (
+    "not a bot",
+    "not-a-bot",
+    "non-bot",
+    "bot confirmation",
+    "confirm you're human",
+    "confirm you are human",
+    "protect our community from bots",
+)
+
+#: Characters that stand in for an apostrophe in a source's own wording.
+#:
+#: YouTube writes "you're" with a typographic apostrophe, so a marker that
+#: spells the word out with a straight quote would never match the text.
+_APOSTROPHES = ("\u2019", "\u2018", "\u02bc", "\uff07")
+
 #: Containers that yt-dlp commonly reports without inspecting the codecs.
 #:
 #: A direct link to an MP4 or MP3 is a complete, playable source even when
@@ -103,10 +129,30 @@ def detect_storyboard_only(raw: dict[str, Any]) -> bool:
     return has_storyboard and not has_media
 
 
+def _normalise(text: str) -> str:
+    """Lower-case a message and fold its apostrophes to the plain kind."""
+    lowered = text.lower()
+    for apostrophe in _APOSTROPHES:
+        lowered = lowered.replace(apostrophe, "'")
+    return lowered
+
+
+def is_bot_challenge(message: str) -> bool:
+    """Whether a source's message asks the client to prove it is human.
+
+    A bot challenge is not an access control: the media is public, the source
+    simply wants a browser to answer on its behalf. The two are told apart by
+    the source's own wording, and the wording varies between the sentences a
+    site uses, so every known phrasing is checked.
+    """
+    lowered = _normalise(message)
+    return any(marker in lowered for marker in _BOT_CHALLENGE_MARKERS)
+
+
 def translate_error(exc: Exception, *, source_label: str = "The source") -> SourceError:
     """Map a yt-dlp failure onto VyDrill's error taxonomy."""
     message = str(exc)
-    lowered = message.lower()
+    lowered = _normalise(message)
 
     if (
         "certificate verify failed" in lowered
@@ -175,12 +221,7 @@ def translate_error(exc: Exception, *, source_label: str = "The source") -> Sour
     # This is explicitly a browser challenge, not an ordinary sign-in
     # requirement. It is the one sign-in-like failure that a JavaScript
     # runtime may legitimately retry.
-    if (
-        "not a bot" in lowered
-        or "not-a-bot" in lowered
-        or "non-bot" in lowered
-        or "bot confirmation" in lowered
-    ):
+    if is_bot_challenge(lowered):
         return SourceError(
             f"{source_label} presented a bot-confirmation challenge that could "
             "not be completed.",

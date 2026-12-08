@@ -621,6 +621,16 @@ VyDrillError (code=INTERNAL_ERROR)
 Every code is stable and documented. The UI maps codes to user-facing messages
 with retry actions where `retryable=true`.
 
+Source failures are told apart by the wording the source itself used. A
+**bot challenge** (`SOURCE_CHALLENGE_FAILED`, retryable) means the media is
+public and the source only wants a browser to answer on the client's behalf,
+so a JavaScript runtime (§10.4) may retry it. An **access restriction**
+(`SOURCE_ACCESS_RESTRICTED` and its siblings, never retryable) means the media
+itself is withheld — private, age-gated, member-only, DRM-protected,
+copyrighted or geo-blocked — and no runtime may answer it.
+`source_adapters/translate.py` owns the mapping; `source_adapters/ytdlp.py`
+classifies a failure for the runtime retry with the same vocabulary.
+
 ### §17.3 Structured Logging and Diagnostic Bundles
 
 `backend/vydrill_engine/diagnostics/logging.py` configures JSON-lines logging
@@ -685,6 +695,7 @@ The GitHub repo description is "From Stream to Storage".
 | `backend/tests/test_job_service.py` | §4.1 |
 | `backend/tests/test_job_state_machine.py` | §4.1 |
 | `backend/tests/test_js_runtime.py` | §10.4 |
+| `backend/tests/test_js_retry.py` | §10.4, §17.1 |
 | `backend/tests/test_long_titles.py` | §12.5 |
 | `backend/tests/test_persistence.py` | §13 |
 | `backend/tests/test_profiles.py` | §6.5 |

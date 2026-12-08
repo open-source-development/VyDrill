@@ -22,6 +22,10 @@ from vydrill_engine.source_adapters.ytdlp import JsFailureKind, classify_js_fail
         "Requested format is not available",
         "n challenge solving failed: Some formats may be missing",
         "nsig extraction failed: Some formats may be missing",
+        "Sign in to confirm you're human. This helps protect our community "
+        "from bots.",
+        "Sign in to confirm you\u2019re human. This helps protect our community "
+        "from bots.",
         "Sign in to confirm you're not a bot",
         "Sign in to confirm you\u2019re not a bot",
     ],
@@ -98,9 +102,20 @@ def test_an_access_marker_in_the_original_error_wins_over_a_challenge_code() -> 
     assert classify_js_failure(translated) is JsFailureKind.ACCESS_RESTRICTED
 
 
-def test_bot_confirmation_is_translated_as_a_challenge() -> None:
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Sign in to confirm you're not a bot",
+        "Sign in to confirm you\u2019re not a bot",
+        "Sign in to confirm you're human. This helps protect our community "
+        "from bots.",
+        "Sign in to confirm you\u2019re human. This helps protect our community "
+        "from bots.",
+    ],
+)
+def test_bot_confirmation_is_translated_as_a_challenge(message: str) -> None:
     challenge = translate_error(
-        RuntimeError("Sign in to confirm you're not a bot"),
+        RuntimeError(message),
         source_label="YouTube",
     )
     ordinary_sign_in = translate_error(
@@ -109,7 +124,28 @@ def test_bot_confirmation_is_translated_as_a_challenge() -> None:
     )
 
     assert challenge.code == "SOURCE_CHALLENGE_FAILED"
+    assert challenge.retryable is True
     assert ordinary_sign_in.code == "SOURCE_ACCESS_RESTRICTED"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Sign in to confirm you're not a bot",
+        "Sign in to confirm you\u2019re not a bot",
+        "Sign in to confirm you're human. This helps protect our community "
+        "from bots.",
+        "Sign in to confirm you\u2019re human. This helps protect our community "
+        "from bots.",
+    ],
+)
+def test_the_translated_bot_challenge_is_classified_as_a_challenge(message: str) -> None:
+    challenge = translate_error(
+        RuntimeError(message),
+        source_label="YouTube",
+    )
+    assert challenge.code == "SOURCE_CHALLENGE_FAILED"
+    assert classify_js_failure(challenge) is JsFailureKind.JS_CHALLENGE
 
 
 def test_a_private_item_is_translated_as_an_access_restriction() -> None:

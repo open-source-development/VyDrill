@@ -32,6 +32,7 @@ from .translate import (
     build_media_info,
     build_playlist_info,
     detect_storyboard_only,
+    is_bot_challenge,
     single_item_playlist,
     translate_error,
 )
@@ -115,16 +116,6 @@ _GENERIC_ACCESS_MARKERS = (
     "account required",
 )
 
-#: The one sign-in-like failure that is explicitly a bot challenge. The
-#: source asks for a browser challenge to be completed, rather than merely
-#: refusing access to the media.
-_BOT_CHALLENGE_MARKERS = (
-    "not a bot",
-    "not-a-bot",
-    "non-bot",
-    "bot confirmation",
-)
-
 #: Failures that say the source withheld its playable streams or could not
 #: run the JavaScript needed to reveal them.
 _JS_CHALLENGE_MARKERS = (
@@ -186,7 +177,7 @@ def classify_js_failure(exc: BaseException) -> JsFailureKind:
     if isinstance(exc, SourceError) and exc.code in _ACCESS_RESTRICTION_CODES:
         return JsFailureKind.ACCESS_RESTRICTED
 
-    if _contains_any(combined, _BOT_CHALLENGE_MARKERS):
+    if is_bot_challenge(combined):
         return JsFailureKind.JS_CHALLENGE
 
     if isinstance(exc, SourceError) and exc.code in _JS_CHALLENGE_CODES:

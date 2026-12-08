@@ -52,9 +52,16 @@ export interface EngineEvent {
  * code under test — a shared CI runner has no residential IP address, and
  * YouTube answers such an address with a bot-confirmation challenge instead
  * of the media's metadata. Every other code is a genuine fault.
+ *
+ * `SOURCE_ACCESS_RESTRICTED` belongs here as well. The live test inspects a
+ * *public* video, so a sign-in requirement for it can only mean that the
+ * source refused the machine rather than that the media is withheld. The
+ * engine's own tests pin the difference between a bot challenge and a real
+ * access restriction, so the distinction is not lost by skipping here.
  */
 export const ENVIRONMENT_FAILURE_CODES: ReadonlySet<string> = new Set([
   "SOURCE_CHALLENGE_FAILED",
+  "SOURCE_ACCESS_RESTRICTED",
   "SOURCE_RATE_LIMITED",
   "SOURCE_UNAVAILABLE",
   "NETWORK_ERROR",

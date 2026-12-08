@@ -180,6 +180,30 @@ def test_a_real_age_restriction_is_still_reported_as_such() -> None:
     assert error.code == "SOURCE_AGE_RESTRICTED"
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Sign in to confirm you're not a bot",
+        "Sign in to confirm you\u2019re not a bot",
+        "Sign in to confirm you're human. This helps protect our community "
+        "from bots.",
+        "Sign in to confirm you\u2019re human. This helps protect our community "
+        "from bots.",
+    ],
+)
+def test_every_bot_challenge_wording_is_translated_as_a_challenge(message: str) -> None:
+    """A source may word the same check in more than one way.
+
+    The wording that asks whether the client is human rather than whether it
+    is a bot used to be mistaken for an ordinary sign-in requirement. That
+    hid the fact that a JavaScript runtime may still answer it.
+    """
+    error = translate_error(RuntimeError(message), source_label="YouTube")
+
+    assert error.code == "SOURCE_CHALLENGE_FAILED"
+    assert error.retryable is True
+
+
 # -- the adapter -------------------------------------------------------------
 
 
