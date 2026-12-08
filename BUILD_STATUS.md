@@ -577,6 +577,9 @@ only the embedded GUI view is blocked by Wine's Edge limitation.
 - **Verified**: All bundles report `VyDrill 1.0.0`, all signatures verify cleanly, deb/MSI/tar.xz installation tested.
 - **Architecture-correct**: `detect_arch()` now reports the *process* architecture (32-bit → `i386`), fixing the i386 health check.
 
+**Published**: 22 assets (8 installers + 4 GPG signatures + 8 APKs + SHA256SUMS + SHA256SUMS.asc, 2.88 GiB) are live on the
+**[v1.0.0 GitHub Release](https://github.com/open-source-development/VyDrill/releases/tag/v1.0.0)**.
+
 **Next steps:**
 1. **Confirm on real Windows 10 and 11.** The "lots of red errors" surface
    had exactly three causes, all fixed and shipped: a missing `yt-dlp-ejs`
@@ -608,6 +611,6 @@ only the embedded GUI view is blocked by Wine's Edge limitation.
    only a macOS host can produce the four artefacts. The host Python has
    to match the target architecture — run the script once per
    interpreter on Apple Silicon.
-3. Publish to release channels (GitHub Releases, website, etc.). The eight
-   artefacts are in `apps/installers/` and their SHA-256 sums are recorded
-   in this file.
+3. When macOS artefacts are ready, add them to the existing release with
+   `scripts/upload_release_assets.sh` (the script is idempotent and will
+   skip already-attached assets).

@@ -141,6 +141,11 @@ The desktop installers bundle the Python runtime, every dependency, the
 JavaScript runtime, the challenge solver and FFmpeg. **No system Python is
 required on the target machine.**
 
+Download them from the **[v1.0.0 release](https://github.com/open-source-development/VyDrill/releases/tag/v1.0.0)**.
+The artefacts are attached to the release rather than committed to the
+repository, because the largest installer is over 600 MB and GitHub caps a
+git blob at 100 MB.
+
 | Platform | Architecture | Package | Install |
 | -------- | ------------ | ------- | ------- |
 | Linux | x86_64 | `vydrill-1.0.0-linux-amd64.deb` | `sudo dpkg -i vydrill-1.0.0-linux-amd64.deb` |
@@ -174,6 +179,14 @@ architectures, plus a per-architecture APK for `arm64-v8a` and
 `armeabi-v7a` for anyone who prefers the smaller download. All of them are
 signed with the same release key, so the universal and the split builds
 upgrade each other without an uninstall.
+
+The APKs are attached to the
+**[v1.0.0 release](https://github.com/open-source-development/VyDrill/releases/tag/v1.0.0)**
+as `VyDrill-1.0.0-universal.apk`, `VyDrill-1.0.0-arm64-v8a.apk` and
+`VyDrill-1.0.0-armeabi-v7a.apk`, plus the matching `VyDrill-YouTube-*`
+builds. `VyDrill.apk` and `VyDrill-YouTube.apk` are published under a stable
+name for anyone who wants a download URL that does not change between
+releases.
 
 ### From source
 
