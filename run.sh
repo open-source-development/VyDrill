@@ -7,8 +7,8 @@
 # launcher.py, which this script calls.
 #
 #   ./run.sh                 start VyDrill
-#   ./run.sh --no-window     start it without the interface
 #   ./run.sh --browser       start it in a local browser instead of a window
+#   ./run.sh --no-window     start it without the interface
 #   ./run.sh --verbose       print the engine's log to the terminal
 #
 # The script works from any folder and from any copy of the project: the
@@ -19,6 +19,13 @@ set -e
 
 # Resolve this script's own directory, so the project may live anywhere.
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+
+# Guard: launcher.py must be next to this script.
+if [ ! -f "$HERE/launcher.py" ]; then
+    echo "ERROR: launcher.py not found at $HERE/launcher.py" >&2
+    echo "       This script must live in the VyDrill project root." >&2
+    exit 1
+fi
 
 # Is this interpreter new enough? VyDrill needs Python 3.11 or newer.
 is_supported() {
@@ -44,6 +51,20 @@ if [ -z "$PYTHON" ]; then
     echo "Install it from https://www.python.org/downloads/ and try again." >&2
     echo "On Ubuntu: sudo apt install python3 python3-venv" >&2
     exit 1
+fi
+
+# A machine with no graphical display cannot open a desktop window. The
+# application itself is perfectly happy to serve its interface over the
+# loopback bridge instead, so the user is told which way to go rather than
+# being met by a GTK warning about a missing display.
+if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    case "$(uname -s 2>/dev/null || echo unknown)" in
+        Linux)
+            echo "No graphical display was found (DISPLAY and WAYLAND_DISPLAY are unset)." >&2
+            echo "Start VyDrill in a browser instead:  $0 --browser" >&2
+            exit 1
+            ;;
+    esac
 fi
 
 exec "$PYTHON" "$HERE/launcher.py" "$@"

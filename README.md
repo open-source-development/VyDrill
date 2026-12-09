@@ -215,6 +215,19 @@ machine:
 vydrill --port 43377      # bind a known port on the loopback interface
 ```
 
+#### If the script will not start
+
+| What you see | What it means | What to do |
+| ------------ | ------------- | ---------- |
+| `Permission denied` | The copy of `run.sh` lost its executable bit — a zip download or a copy from a Windows machine does that | `sh run.sh` |
+| `launcher.py not found` | `run.sh` was separated from the project | Run it from the project root, where `launcher.py` sits next to it |
+| `VyDrill needs Python 3.11 or newer` | The machine's Python is too old | Install a newer Python, or point `VIRTUAL_ENV` at one |
+| `No graphical display was found` | The machine has no desktop (a server, a container, a plain SSH session) | `./run.sh --browser` |
+| `VyDrill is already running` | An earlier copy is still alive | Close it in the taskbar, or stop the leftover process |
+
+`sh run.sh`, `bash run.sh` and `./run.sh` are all accepted, and the script
+works from any folder.
+
 ### macOS
 
 The macOS `.app` and `.dmg` artefacts are produced by

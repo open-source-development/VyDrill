@@ -28,6 +28,7 @@ import json
 import os
 import platform
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -563,15 +564,66 @@ def wait_for_port(port: int, timeout: float = 30.0) -> bool:
     return False
 
 
+def wait_for_the_application(process: subprocess.Popen[bytes]) -> int:
+    """Wait for the application and stop it when this launcher is stopped.
+
+    The application is a child process, so a signal that reaches the
+    launcher has to reach the child as well.  Without that, stopping the
+    launcher leaves the application running in the background: it keeps the
+    single-instance lock, so the next launch finds an invisible instance and
+    never opens a window.
+
+    Ctrl+C already reaches both, because the terminal sends the interrupt to
+    the whole foreground process group.  A termination signal is different:
+    it is sent to this process alone, so it is forwarded here.
+    """
+    def _forward(signum: int, _frame: object) -> None:
+        with contextlib.suppress(OSError, ValueError):
+            process.send_signal(signum)
+
+    previous: dict[int, object] = {}
+    for name in ("SIGTERM", "SIGINT", "SIGHUP"):
+        number = getattr(signal, name, None)
+        if number is None:
+            continue
+        try:
+            previous[number] = signal.signal(number, _forward)
+        except (OSError, ValueError):
+            # Not the main thread, or the platform does not have it.
+            continue
+
+    try:
+        return process.wait()
+    except KeyboardInterrupt:
+        with contextlib.suppress(OSError, ValueError):
+            process.terminate()
+        return process.wait()
+    finally:
+        for number, handler in previous.items():
+            with contextlib.suppress(OSError, ValueError, TypeError):
+                signal.signal(number, handler)  # type: ignore[arg-type]
+        # The child is gone by now, unless it refused to stop.  It must not
+        # be left behind holding the lock.
+        if process.poll() is None:
+            with contextlib.suppress(OSError, ValueError):
+                process.kill()
+            with contextlib.suppress(OSError, ValueError, subprocess.TimeoutExpired):
+                process.wait(timeout=10)
+
+
+def run_application(command: list[str]) -> int:
+    """Start the application and wait for it, forwarding stop signals."""
+    process = subprocess.Popen(command, cwd=ROOT)
+    return wait_for_the_application(process)
+
+
 def launch(arguments: list[str]) -> int:
     """Start the application inside the virtual environment."""
     step("Starting VyDrill…")
     command = [str(venv_python()), "-m", "vydrill_desktop.app", *arguments]
     detail(" ".join(command))
     try:
-        return subprocess.run(command, cwd=ROOT, check=False).returncode
-    except KeyboardInterrupt:
-        return 0
+        return run_application(command)
     except OSError as exc:
         fail(f"Could not start VyDrill: {exc}")
         return 1
@@ -599,13 +651,13 @@ def launch_browser(arguments: list[str]) -> int:
     detail(" ".join(command))
     url = f"http://127.0.0.1:{port}/"
 
+    # The browser is sent to the service only once it is listening, so the
+    # service is started first and the port is waited for.
     try:
         process = subprocess.Popen(command, cwd=ROOT)
     except OSError as exc:
         fail(f"Could not start VyDrill: {exc}")
         return 1
-
-    # The browser is sent to the service only once it is listening.
     if wait_for_port(port):
         detail(f"opening {url}")
         with contextlib.suppress(Exception):
@@ -616,10 +668,10 @@ def launch_browser(arguments: list[str]) -> int:
         detail(f"the service did not answer in time - open {url} yourself")
 
     try:
-        return process.wait()
-    except KeyboardInterrupt:
-        process.terminate()
-        return 0
+        return wait_for_the_application(process)
+    except OSError as exc:
+        fail(f"Could not start VyDrill: {exc}")
+        return 1
 
 
 def main(argv: list[str] | None = None) -> int:

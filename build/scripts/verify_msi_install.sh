@@ -19,8 +19,12 @@ set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PY="${PYTHON:-$REPO_ROOT/build-venv/bin/python}"
 
-MSI="${1:?usage: verify_msi_install.sh <msi> <arch> [prefix]}"
-ARCH="${2:?usage: verify_msi_install.sh <msi> <arch> [prefix]}"
+if [ $# -lt 2 ]; then
+    echo "usage: verify_msi_install.sh <msi> <arch: amd64|i386> [prefix]" >&2
+    exit 2
+fi
+MSI="$1"
+ARCH="$2"
 PREFIX="${3:-/tmp/vydrill-msi-test-$ARCH}"
 
 if [ ! -f "$MSI" ]; then

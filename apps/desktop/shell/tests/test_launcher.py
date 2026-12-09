@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
+import os
+import signal
+import subprocess
+import sys
+import time
 from pathlib import Path
 from types import ModuleType
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[4]
 
@@ -139,3 +147,82 @@ def test_a_missing_webview_runtime_is_reported(monkeypatch, tmp_path: Path, caps
     assert launcher.check_webview_runtime() is False
     printed = capsys.readouterr().out
     assert "gir1.2-webkit2-4.1" in printed
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="the signal-forwarding test relies on POSIX signals",
+)
+def test_a_stopped_launcher_stops_the_application(tmp_path: Path) -> None:
+    """The application must not survive its launcher.
+
+    A leftover instance keeps the single-instance lock, so the next launch
+    finds an invisible instance and never opens a window.
+    """
+    pid_file = tmp_path / "child.pid"
+
+    # The helper is a separate process, so it can be stopped from here.
+    helper = tmp_path / "helper.py"
+    helper.write_text(
+        _HELPER_SCRIPT.replace("__PID_FILE__", repr(str(pid_file))),
+        encoding="utf-8",
+    )
+    process = subprocess.Popen(
+        [sys.executable, str(helper)],
+        env={**os.environ, "VYDRILL_LAUNCHER": str(ROOT / "launcher.py")},
+    )
+
+    try:
+        # Wait for the child to write its pid.
+        deadline = time.monotonic() + 20
+        while not pid_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert pid_file.exists(), "child did not write its pid in time"
+        child_pid = int(pid_file.read_text().strip())
+        assert child_pid > 0
+
+        # The child is alive now.
+        os.kill(child_pid, 0)
+
+        # Stop the launcher (the helper, which called run_application).
+        process.send_signal(signal.SIGTERM)
+        process.wait(timeout=20)
+
+        # The child must be gone too.
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                os.kill(child_pid, 0)
+                time.sleep(0.1)
+            except OSError:
+                break
+        else:
+            pytest.fail(f"child {child_pid} survived its launcher")
+    finally:
+        with contextlib.suppress(OSError):
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
+
+
+# Helper script run as a separate process so it can be stopped from the test
+# and the child it started checked for survival.
+_HELPER_SCRIPT = """
+import importlib.util
+import os
+import sys
+from pathlib import Path
+
+launcher_path = Path(os.environ["VYDRILL_LAUNCHER"])
+spec = importlib.util.spec_from_file_location("vydrill_launcher", launcher_path)
+launcher = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(launcher)
+
+command = [
+    sys.executable,
+    "-c",
+    "import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(300)",
+    __PID_FILE__,
+]
+launcher.run_application(command)
+"""
